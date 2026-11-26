@@ -81,3 +81,55 @@ def describe(fen: str, refutation: list[str]) -> str | None:
         if after.is_pinned(me, sq) and not before_reply.is_pinned(me, sq):
             return f"Depois de [[{reply_san}]], {_your(p.piece_type)} fica cravad{'a' if p.piece_type in FEMININE else 'o'}."
     return None
+
+
+def why_best(fen: str, best_line: list[str], threat: str | None) -> str | None:
+    """One sentence for why the best move is the best, from its line and the opponent's threat in the
+    position (Error DNA's threat_move, when it was worth something). First match wins: it mates; it
+    takes the piece the threat was aimed at out of the attack; it wins material; it stops the threat."""
+    steps = _line(fen, (best_line or [])[:8])
+    if not steps:
+        steps = _line(fen, (best_line or [])[:1])
+    if not steps:
+        return None
+    start, best = steps[0]
+    san = start.san(best)
+    for i, (b, mv) in enumerate(steps):
+        if i % 2 == 0:
+            after = b.copy(stack=False)
+            after.push(mv)
+            if after.is_checkmate():
+                n = i // 2 + 1
+                return f"[[{san}]] dá mate." if n == 1 else f"[[{san}]] leva a mate em {n}."
+    t = None
+    if threat:
+        try:
+            t = chess.Move.from_uci(threat)
+        except ValueError:
+            t = None
+    if t is not None and t.to_square == best.from_square:
+        moved, attacker = start.piece_at(best.from_square), start.piece_at(t.from_square)
+        if moved is not None and attacker is not None and attacker.color != start.turn:
+            return f"[[{san}]] tira {_the(moved.piece_type)} do ataque d{'a' if attacker.piece_type in FEMININE else 'o'} {NAME[attacker.piece_type]}."
+    victim = start.piece_at(best.to_square)
+    if victim is not None and victim.color != start.turn and see(start, best) > 0:
+        return f"[[{san}]] ganha {_the(victim.piece_type)} em {chess.square_name(best.to_square)}."
+    if t is not None:
+        idle = start.copy(stack=False)
+        idle.push(chess.Move.null())
+        if t in idle.legal_moves:
+            threat_san = idle.san(t)
+            after = start.copy(stack=False)
+            after.push(best)
+            if t not in after.legal_moves:
+                if after.is_check():
+                    return f"[[{san}]] dá xeque e não deixa ele jogar [[{threat_san}]]."
+                return f"[[{san}]] tira a ameaça de [[{threat_san}]]."
+            done = after.copy(stack=False)
+            done.push(t)
+            if not done.is_checkmate() and see(after, t) <= 0:
+                was = idle.copy(stack=False)
+                was.push(t)
+                if was.is_checkmate() or see(idle, t) > 0:  # the threat was real before your move
+                    return f"[[{san}]] tira a ameaça de [[{threat_san}]]."
+    return None

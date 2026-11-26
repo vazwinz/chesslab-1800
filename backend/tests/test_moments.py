@@ -210,3 +210,12 @@ def test_time_note_only_for_fast_decisive_moves():
     assert moments.time_note("decisive", 30.0, 20.0) is None
     assert moments.time_note("decisive", None, 20.0) is None
     assert moments.time_note("decisive", 1.4, None) == "Você pensou 1,4 s no lance que decidiu a partida."
+
+
+def test_the_ladder_counts_days_on_your_clock_not_utc():
+    """An answer at 23:30 is due tomorrow, even where UTC is already the next day (Brazil at night)."""
+    from datetime import timezone
+
+    when = datetime(2026, 11, 25, 23, 30).astimezone(timezone.utc).replace(tzinfo=None)  # as stored
+    assert moments.ladder([(False, when)])[0] == date(2026, 11, 26)
+    assert moments.ladder([(True, when)])[0] == date(2026, 11, 26)

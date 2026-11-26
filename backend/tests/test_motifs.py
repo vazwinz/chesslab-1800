@@ -34,3 +34,29 @@ def test_a_broken_line_has_no_motif():
     fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
     assert motifs.describe(fen, []) is None
     assert motifs.describe(fen, ["e2e5"]) is None
+
+
+# ------------------------------------------------------------------ why the best move is the best
+def test_best_move_that_mates():
+    fen = "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"
+    assert motifs.why_best(fen, ["d1d8"], None) == "[[Rd8#]] dá mate."
+
+
+def test_best_move_that_wins_material():
+    fen = "4k3/8/8/3n4/8/2N5/8/4K3 w - - 0 1"  # the knight on d5 has no defender
+    assert motifs.why_best(fen, ["c3d5"], None) == "[[Nxd5]] ganha o cavalo em d5."
+
+
+def test_best_move_that_saves_an_attacked_piece():
+    fen = "4k3/8/8/8/8/2n5/8/3QK3 w - - 0 1"
+    assert motifs.why_best(fen, ["d1d4"], "c3d1") == "[[Qd4]] tira a dama do ataque do cavalo."
+
+
+def test_best_move_that_stops_a_threat():
+    fen = "r3k3/8/8/8/8/8/5PPP/6K1 w - - 0 1"  # Black threatens Ra1#
+    assert motifs.why_best(fen, ["h2h3"], "a8a1") == "[[h3]] tira a ameaça de [[Ra1#]]."
+
+
+def test_a_quiet_best_move_has_no_sentence():
+    fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    assert motifs.why_best(fen, ["e2e4", "e7e5"], None) is None

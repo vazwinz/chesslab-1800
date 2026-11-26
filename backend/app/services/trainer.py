@@ -172,6 +172,27 @@ def _refutation_line(gm: GameMistake) -> list[str]:
     return [gm.move_uci, reply] if isinstance(reply, str) and reply else []
 
 
+SHOWN_PLIES = 4  # a line on screen: the move, the answer and one more move each; longer only to a mate
+
+
+def _shown(fen: str, ucis: list[str]) -> list[str]:
+    """The part of a line worth showing: its legal start, up to SHOWN_PLIES half-moves, or up to a
+    mate that comes within 8."""
+    board, legal = chess.Board(fen), []
+    for u in ucis[:8]:
+        try:
+            mv = chess.Move.from_uci(u)
+        except ValueError:
+            break
+        if mv not in board.legal_moves:
+            break
+        board.push(mv)
+        legal.append(u)
+        if board.is_checkmate():
+            return legal
+    return legal[:SHOWN_PLIES]
+
+
 def _sans(fen: str, ucis: list[str]) -> list[str]:
     """SAN of a line from a position, up to its first illegal move."""
     board, out = chess.Board(fen), []
@@ -564,9 +585,17 @@ def finish(db: Session, a: Attempt, correct: bool, total_ms: int, hesitation: di
         gm = db.get(GameMistake, a.game_mistake_id)
         g = db.get(Game, gm.game_id)
         kind = moments.kind_of((g.metrics or {}).get("wins") if g else None, gm.ply)
-        refutation = _refutation_line(gm)
-        best_line = list(gm.pv or [])[:6]
-        out.update({"best_san": gm.best_san, "your_game_move": gm.move_san, "comparison": comparison,
+        # the move you just played when it was another wrong one; else (gave up, or the same) the game's
+        tried = (a.moves_played or [None])[0]
+        own = tried if (tried and not correct and tried != gm.move_uci) else None
+        line_of_own = ((comparison or {}).get("user_line") or {}).get("pv") or []
+        refutation = _shown(gm.fen_before, line_of_own if own and line_of_own[:1] == [own] else _refutation_line(gm))
+        your_san = _sans(gm.fen_before, [own])[0] if own else gm.move_san
+        best_line = _shown(gm.fen_before, list(gm.pv or []))
+        detail = gm.detail or {}
+        threat = detail.get("threat_move") if (detail.get("threat_cp") or 0) >= 100 else None
+        out.update({"best_san": gm.best_san, "your_game_move": gm.move_san, "your_move_san": your_san,
+                    "comparison": comparison, "why_best": motifs.why_best(gm.fen_before, best_line, threat),
                     "category": gm.category, "fen_before": gm.fen_before,
                     "refutation_uci": refutation, "refutation_san": _sans(gm.fen_before, refutation),
                     "best_line_uci": best_line, "best_line_san": _sans(gm.fen_before, best_line),

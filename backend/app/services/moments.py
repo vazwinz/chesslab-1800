@@ -62,6 +62,13 @@ def time_note(kind: str, think_s: float | None, median_think_s: float | None) ->
 
 
 # ------------------------------------------------------------------ the ladder
+def _local_day(t: datetime) -> date:
+    """The local calendar day of a time stored as naive UTC."""
+    from datetime import timezone
+
+    return t.replace(tzinfo=timezone.utc).astimezone().date()
+
+
 def ladder(history: list[tuple[bool, datetime]]) -> tuple[date | None, int]:
     """(the date the position is due again, its step 0..4) from its answers in order; None = mastered.
     Correct: one step up (+1, +3, +7, +21 days). Wrong: tomorrow, one step down."""
@@ -73,10 +80,10 @@ def ladder(history: list[tuple[bool, datetime]]) -> tuple[date | None, int]:
                 if streak >= MASTERED_STREAK:
                     return None, step
             step = min(step + 1, len(INTERVALS))
-            due = when.date() + timedelta(days=INTERVALS[step - 1])
+            due = _local_day(when) + timedelta(days=INTERVALS[step - 1])
         else:
             step, streak = max(step - 1, 0), 0
-            due = when.date() + timedelta(days=1)
+            due = _local_day(when) + timedelta(days=1)
     return due, step
 
 
@@ -325,12 +332,6 @@ def _steps_before(history: list[tuple[bool, datetime]]) -> list[int]:
         out.append(step)
         step = min(step + 1, len(INTERVALS)) if correct else max(step - 1, 0)
     return out
-
-
-def _local_day(t: datetime) -> date:
-    from datetime import timezone
-
-    return t.replace(tzinfo=timezone.utc).astimezone().date()
 
 
 def stats(db: Session, day: date | None = None) -> dict:

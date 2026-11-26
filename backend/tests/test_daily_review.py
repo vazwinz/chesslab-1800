@@ -6,6 +6,8 @@ from datetime import date, timedelta
 
 from app.models import Game, GameMistake
 
+from .conftest import needs_engine
+
 # White to move and in check from the queen on d2: Qxd2 (or Kxd2) wins it, Kf1?? loses the queen to Qxd1+
 FEN = "4k3/8/8/8/8/8/3q4/3QK3 w - - 0 1"
 
@@ -105,3 +107,49 @@ def test_a_mistake_analysed_before_the_line_was_kept_still_replays(client, db):
     ex = client.post(f"/api/sessions/{_start(client)}/next").json()
     r = client.post(f"/api/attempts/{ex['attempt_id']}/give-up", json={"elapsed_ms": 1000}).json()
     assert r["refutation_uci"] == ["e1f1", "d2d1"] and r["refutation_san"] == ["Kf1", "Qxd1+"]
+
+
+# White's queen on d1 is attacked by the knight on c3: Kf1 (the game move) and Kd2 (another wrong move)
+# both leave it to Nxd1; the queen has to move.
+KNIGHT_FEN = "4k3/8/8/8/8/2n5/8/3QK3 w - - 0 1"
+
+
+def _seed_knight(db) -> int:
+    g = Game(fingerprint="knight", pgn="", white="TestUser", black="Rival", result="0-1", user_color="white",
+             source="chess.com", played_on=date.today(), analyzed=True, metrics={"criteria": 2, "deep": "done"})
+    db.add(g)
+    db.flush()
+    m = GameMistake(game_id=g.id, ply=40, fen_before=KNIGHT_FEN, move_uci="e1f1", move_san="Kf1", best_uci="d1d4",
+                    best_san="Qd4", eval_before_cp=0, eval_after_cp=-900, cp_loss=900, win_pct_loss=60.0,
+                    severity="blunder", phase="endgame", category="missed_opponent_threat",
+                    detail={"refutation": "c3d1", "refutation_line": ["e1f1", "c3d1", "f1e1", "d1c3", "e1d2", "c3e4", "d2e3", "e4c5"],
+                            "threat_move": "c3d1", "threat_cp": 900}, pv=["d1d4", "c3e4", "d4e4", "e8d7", "e4d5", "d7c7"])
+    db.add(m)
+    db.commit()
+    return m.id
+
+
+@needs_engine
+def test_a_different_wrong_move_is_the_one_explained(client, db):
+    _seed_knight(db)
+    ex = client.post(f"/api/sessions/{_start(client)}/next").json()
+    r = client.post(f"/api/attempts/{ex['attempt_id']}/move", json={"uci": "e1d2"}).json()
+    assert r["correct"] is False
+    assert r["your_move_san"] == "Kd2" and r["your_game_move"] == "Kf1"
+    assert r["refutation_uci"][:2] == ["e1d2", "c3d1"]  # your move, not the game's
+    assert r["why"] == "Depois de [[Kd2]], ele captura a dama em d1."
+
+
+def test_giving_up_explains_the_game_move(client, db):
+    _seed_knight(db)
+    ex = client.post(f"/api/sessions/{_start(client)}/next").json()
+    r = client.post(f"/api/attempts/{ex['attempt_id']}/give-up", json={"elapsed_ms": 1000}).json()
+    assert r["your_move_san"] == "Kf1" and r["refutation_uci"][:2] == ["e1f1", "c3d1"]
+
+
+def test_the_lines_shown_are_short_and_the_best_move_says_why(client, db):
+    _seed_knight(db)
+    ex = client.post(f"/api/sessions/{_start(client)}/next").json()
+    r = client.post(f"/api/attempts/{ex['attempt_id']}/give-up", json={"elapsed_ms": 1000}).json()
+    assert len(r["refutation_uci"]) == 4 and len(r["best_line_uci"]) == 4  # no trades far down the line
+    assert r["why_best"] == "[[Qd4]] tira a dama do ataque do cavalo."

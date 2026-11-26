@@ -521,7 +521,12 @@ function Session() {
                   {result.moment_label && (
                     <span className={`chip ${result.moment_kind === "decisive" ? "border-bad/50 text-bad" : result.moment_kind === "missed" ? "border-warn/50 text-warn" : ""}`}>{result.moment_label}</span>
                   )}
-                  <p>Melhor: <b><SanText san={result.best_san} /></b>. Na partida você jogou <SanText san={result.your_game_move} />.</p>
+                  <p>Melhor: <b><SanText san={result.best_san} /></b>.{result.why_best && <> <WhyText text={result.why_best} /></>}</p>
+                  <p className="text-sm text-muted">
+                    {result.your_move_san && result.your_move_san !== result.your_game_move
+                      ? <>Você jogou <SanText san={result.your_move_san} />; na partida tinha sido <SanText san={result.your_game_move} />.</>
+                      : <>Na partida você jogou <SanText san={result.your_game_move} />.</>}
+                  </p>
                   {result.why ? <p className="text-sm"><WhyText text={result.why} /></p>
                     : !result.correct && (result.refutation_san?.length ?? 0) >= 2 && (
                       <p className="text-sm">Depois de <SanText san={result.refutation_san[0]} />, ele ganha vantagem com <SanText san={result.refutation_san[1]} />.</p>
@@ -551,7 +556,7 @@ function Session() {
                 {result.fen_before && (result.refutation_uci?.length ?? 0) > 0 && (
                   <div className="mb-2 flex flex-wrap gap-2">
                     <button className={`btn btn-sm ${lineKind === "refutation" ? "border-pen text-pen" : ""}`} onClick={() => { setLineKind("refutation"); setStep(null); }}>
-                      Por que <SanText san={result.your_game_move} /> falha</button>
+                      Por que <SanText san={result.your_move_san ?? result.your_game_move} /> falha</button>
                     <button className={`btn btn-sm ${lineKind === "best" ? "border-pen text-pen" : ""}`} onClick={() => { setLineKind("best"); setStep(null); }}>
                       O melhor lance</button>
                   </div>

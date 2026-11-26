@@ -181,6 +181,7 @@ class StockfishService:
             "top": [l.as_dict() for l in s.top],
             "user_move": move.uci(),
             "user_san": board.san(move),
+            "user_line": s.user.as_dict(),  # the attempt and what answers it, for "why it fails"
             "user_cp": s.user.cp,
             "best_cp": s.best.cp,
             "cp_loss": s.cp_loss,
