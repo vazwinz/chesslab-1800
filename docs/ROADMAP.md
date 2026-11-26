@@ -31,6 +31,12 @@ On the developer's PC (Windows 11 Pro 26200, Python 3.14.5, Node 26, NSIS 3, Edg
 
 Fixed during this check: the launcher ignored `CHESSLAB_DATA_DIR` for `aura.log` and the window profile; Ctrl + / Ctrl - did nothing (pywebview switches WebView2's browser accelerator keys off); Ctrl+F flipped the analysis board and Ctrl+A opened the analysis after a puzzle; the corrupted-database dialog showed SQLAlchemy's English text; the real Lichess dump (it starts with a pzstd skippable frame) was read as plain CSV and could not be imported.
 
+## Verified for 0.6.2
+
+- **Backend tests**: 237. On the developer's PC (Windows 11) 233 pass with Stockfish 17.1 and 4 are skipped (2 Linux helper tests, 2 launcher tests while AURA is open).
+- **The feedback in a browser** (two test games analysed at depth 18, like the app): answering the first moment with ♗h4 instead of the game's h5, the screen said "Melhor: exd5. exd5 tira a ameaça de dxc6.", "Você jogou ♗h4; na partida tinha sido h5." and "Depois de ♗h4, ele captura o cavalo em c6.", and replayed ♗h4 dxc6 ♗xf2+ ♖xf2. Before the fix it replayed and explained h5, the game move, and showed 8-move lines.
+- **The ladder at night**: an answer at 23:30 local is due the next day (a test turns the local time into stored UTC the same way the app does).
+
 ## Verified for 0.6.1
 
 - **The warning of the day** (Windows 11, the built frontend on a temporary data folder): after a session with three wrong answers the end card said "Seus lances estão impulsivos." and "Os 3 erros de hoje foram assim."; with those answers moved to the day before, Início showed the warning with its trend line and Jogar showed it before a game; the old rule endpoint answers 404. Backend tests pass (see the count in the README).
