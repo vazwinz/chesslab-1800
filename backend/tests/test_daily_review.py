@@ -35,6 +35,11 @@ def _start(client) -> int:
     return client.post("/api/sessions", json={"kind": "own_mistakes"}).json()["id"]
 
 
+def _roles(r) -> dict:
+    """The feedback's explained moves by role: the game move, the move tried now, the best move."""
+    return {m["role"]: m for m in r["moves"]}
+
+
 def test_session_items_come_first_then_the_old_pool(client, db):
     today_ids = _seed(db, 2)
     old_id = _seed(db, 1, played=date.today() - timedelta(days=30))[0]
@@ -64,8 +69,11 @@ def test_feedback_brings_the_refutation_and_when_it_returns(client, db):
     ex = client.post(f"/api/sessions/{sid}/next").json()
     wrong = client.post(f"/api/attempts/{ex['attempt_id']}/move", json={"uci": "e1f1"}).json()
     assert wrong["correct"] is False
-    assert wrong["refutation_uci"] == ["e1f1", "d2d1"] and wrong["refutation_san"] == ["Kf1", "Qxd1+"]
-    assert wrong["best_line_san"][0] == "Qxd2" and wrong["fen_before"] == FEN
+    m = _roles(wrong)
+    assert set(m) == {"game", "best"}  # the game move again: no third card, the game's says so
+    assert m["game"]["line_uci"] == ["e1f1", "d2d1"] and m["game"]["line_san"] == ["Kf1", "Qxd1+"]
+    assert m["game"]["repeated"] is True
+    assert m["best"]["san"] == "Qxd2" and m["best"]["line_san"][0] == "Qxd2" and wrong["fen_before"] == FEN
     assert wrong["moment_kind"] == "common" and wrong["moment_label"] == "Erro"
     assert wrong["next_in_days"] == 1
     ex = client.post(f"/api/sessions/{sid}/next").json()
@@ -95,7 +103,9 @@ def test_feedback_says_in_one_sentence_why_the_game_move_failed(client, db):
     _seed(db, 1)
     ex = client.post(f"/api/sessions/{_start(client)}/next").json()
     r = client.post(f"/api/attempts/{ex['attempt_id']}/give-up", json={"elapsed_ms": 1000}).json()
-    assert r["why"] == "Depois de [[Kf1]], ele captura a dama em d1."
+    game = _roles(r)["game"]
+    assert game["san"] == "Kf1" and game["why"] == "Depois de [[Kf1]], ele captura a dama em d1."
+    assert game["repeated"] is False
 
 
 def test_a_mistake_analysed_before_the_line_was_kept_still_replays(client, db):
@@ -106,7 +116,8 @@ def test_a_mistake_analysed_before_the_line_was_kept_still_replays(client, db):
     db.commit()
     ex = client.post(f"/api/sessions/{_start(client)}/next").json()
     r = client.post(f"/api/attempts/{ex['attempt_id']}/give-up", json={"elapsed_ms": 1000}).json()
-    assert r["refutation_uci"] == ["e1f1", "d2d1"] and r["refutation_san"] == ["Kf1", "Qxd1+"]
+    game = _roles(r)["game"]
+    assert game["line_uci"] == ["e1f1", "d2d1"] and game["line_san"] == ["Kf1", "Qxd1+"]
 
 
 # White's queen on d1 is attacked by the knight on c3: Kf1 (the game move) and Kd2 (another wrong move)
@@ -130,26 +141,66 @@ def _seed_knight(db) -> int:
 
 
 @needs_engine
-def test_a_different_wrong_move_is_the_one_explained(client, db):
+def test_a_different_wrong_move_gets_its_own_card_between_the_game_move_and_the_best(client, db):
     _seed_knight(db)
     ex = client.post(f"/api/sessions/{_start(client)}/next").json()
     r = client.post(f"/api/attempts/{ex['attempt_id']}/move", json={"uci": "e1d2"}).json()
     assert r["correct"] is False
-    assert r["your_move_san"] == "Kd2" and r["your_game_move"] == "Kf1"
-    assert r["refutation_uci"][:2] == ["e1d2", "c3d1"]  # your move, not the game's
-    assert r["why"] == "Depois de [[Kd2]], ele captura a dama em d1."
+    assert [m["role"] for m in r["moves"]] == ["game", "attempt", "best"]
+    game, tried, best = r["moves"]
+    assert game["san"] == "Kf1" and game["line_uci"][:2] == ["e1f1", "c3d1"] and game["repeated"] is False
+    assert game["why"] == "Depois de [[Kf1]], ele captura a dama em d1."
+    assert tried["san"] == "Kd2" and tried["line_uci"][:2] == ["e1d2", "c3d1"]  # the move you tried now
+    assert tried["why"] == "Depois de [[Kd2]], ele captura a dama em d1."
+    assert best["san"] == "Qd4" and best["why"] == "[[Qd4]] tira a dama do ataque do cavalo."
+    assert best["found"] is False and best["also_good"] is None
 
 
-def test_giving_up_explains_the_game_move(client, db):
+def test_giving_up_explains_the_game_move_and_the_best(client, db):
     _seed_knight(db)
     ex = client.post(f"/api/sessions/{_start(client)}/next").json()
     r = client.post(f"/api/attempts/{ex['attempt_id']}/give-up", json={"elapsed_ms": 1000}).json()
-    assert r["your_move_san"] == "Kf1" and r["refutation_uci"][:2] == ["e1f1", "c3d1"]
+    assert [m["role"] for m in r["moves"]] == ["game", "best"]
+    assert _roles(r)["game"]["line_uci"][:2] == ["e1f1", "c3d1"]
 
 
 def test_the_lines_shown_are_short_and_the_best_move_says_why(client, db):
     _seed_knight(db)
     ex = client.post(f"/api/sessions/{_start(client)}/next").json()
     r = client.post(f"/api/attempts/{ex['attempt_id']}/give-up", json={"elapsed_ms": 1000}).json()
-    assert len(r["refutation_uci"]) == 4 and len(r["best_line_uci"]) == 4  # no trades far down the line
-    assert r["why_best"] == "[[Qd4]] tira a dama do ataque do cavalo."
+    m = _roles(r)
+    assert len(m["game"]["line_uci"]) == 4 and len(m["best"]["line_uci"]) == 4  # no trades far down the line
+    assert m["best"]["why"] == "[[Qd4]] tira a dama do ataque do cavalo."
+
+
+def test_an_old_analysis_without_the_best_line_still_shows_and_explains_the_best_move(client, db):
+    """Mistakes analysed by older versions can have an empty best line (it happened in the owner's data)."""
+    mid = _seed_knight(db)
+    m = db.get(GameMistake, mid)
+    m.pv = []
+    db.commit()
+    ex = client.post(f"/api/sessions/{_start(client)}/next").json()
+    r = client.post(f"/api/attempts/{ex['attempt_id']}/give-up", json={"elapsed_ms": 1000}).json()
+    best = _roles(r)["best"]
+    assert best["san"] == "Qd4" and best["line_uci"][0] == "d1d4"
+    assert best["why"] == "[[Qd4]] tira a dama do ataque do cavalo."
+
+
+@needs_engine
+def test_finding_the_best_move_marks_it_found_and_keeps_the_game_move_card(client, db):
+    _seed_knight(db)
+    ex = client.post(f"/api/sessions/{_start(client)}/next").json()
+    r = client.post(f"/api/attempts/{ex['attempt_id']}/move", json={"uci": "d1d4"}).json()
+    assert r["correct"] is True
+    assert [m["role"] for m in r["moves"]] == ["game", "best"]
+    assert _roles(r)["best"]["found"] is True
+
+
+@needs_engine
+def test_another_good_move_is_named_on_the_best_card(client, db):
+    _seed_knight(db)
+    ex = client.post(f"/api/sessions/{_start(client)}/next").json()
+    r = client.post(f"/api/attempts/{ex['attempt_id']}/move", json={"uci": "d1d3"}).json()  # also saves the queen
+    assert r["correct"] is True
+    best = _roles(r)["best"]
+    assert best["san"] == "Qd4" and best["found"] is False and best["also_good"] == "Qd3"

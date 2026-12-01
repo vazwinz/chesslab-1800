@@ -134,8 +134,8 @@ function Session() {
   const [step, setStep] = useState<number | null>(null); // solution viewer
   const [explain, setExplain] = useState(false);
   const [preview, setPreview] = useState<{ fen: string; lastMove: [string, string] | null } | null>(null);
-  // game positions: which line the viewer shows (why your move fails / the best one)
-  const [lineKind, setLineKind] = useState<"refutation" | "best">("best");
+  // game positions: which card's line the board replays (the game move, the move tried now, the best)
+  const [lineKind, setLineKind] = useState<Role>("best");
   // "Seus erros de partida": the day's session is over and the old pool comes next
   const [dayDone, setDayDone] = useState<{ newGames: number; ok: number; total: number; noMore?: boolean } | null>(null);
   const hadMoments = useRef(false);
@@ -316,12 +316,17 @@ function Session() {
     st.reset();
   }
 
-  // solution viewer
+  // solution viewer: a puzzle's solution, or on a game position the line of the card picked
+  const cards: MoveCard[] = result?.fen_before ? (result.moves ?? []) : [];
   const lineStart: string | undefined = result?.fen_before ?? result?.start_fen;
-  const lineUci: string[] | undefined = result?.fen_before
-    ? (lineKind === "refutation" ? result.refutation_uci : result.best_line_uci)
-    : result?.solution_uci;
-  const solution = useMemo(() => (lineStart && lineUci?.length ? walk(lineStart, lineUci) : []), [lineStart, lineUci]);
+  const walks = useMemo(() => {
+    const out: Partial<Record<Role, ReturnType<typeof walk>>> = {};
+    if (result?.fen_before) for (const c of (result.moves ?? []) as MoveCard[]) out[c.role] = walk(result.fen_before, c.line_uci ?? []);
+    return out;
+  }, [result]);
+  const puzzleLine = useMemo(() => (!result?.fen_before && result?.start_fen && result?.solution_uci?.length
+    ? walk(result.start_fen, result.solution_uci) : []), [result]);
+  const solution = result?.fen_before ? (walks[lineKind] ?? []) : puzzleLine;
   const showStep = (i: number | null) => {
     setPreview(null);
     if (i == null || !solution.length) return setStep(null);
@@ -334,11 +339,23 @@ function Session() {
     : null);
   const showStepRef = useRef(showStep);
   showStepRef.current = showStep;
-  // a wrong answer on a game position: the board plays your game move and the reply that punishes it
+  // a move in another card's line: that card becomes the one the board and ← → follow
+  const pick = (role: Role, i: number) => {
+    if (role === lineKind) return showStep(i);
+    const w = walks[role] ?? [];
+    setPreview(null);
+    setLineKind(role);
+    if (w[i]) moveSound({ san: w[i].san, flags: w[i].flags });
+    setStep(w[i] ? i : null);
+  };
+  // a wrong answer on a game position: the board plays the move you just tried (or, when you gave
+  // up or repeated it, the game move) and the reply that punishes it
   useEffect(() => {
     if (!result?.fen_before) return;
-    if (!result.correct && (result.refutation_uci?.length ?? 0) >= 2) {
-      setLineKind("refutation");
+    const moves = (result.moves ?? []) as MoveCard[];
+    const lead = moves.find((c) => c.role === "attempt") ?? moves.find((c) => c.role === "game");
+    if (!result.correct && lead && (lead.line_uci?.length ?? 0) >= 2) {
+      setLineKind(lead.role);
       const t1 = window.setTimeout(() => showStepRef.current(0), 450);
       const t2 = window.setTimeout(() => showStepRef.current(1), 1400);
       return () => { window.clearTimeout(t1); window.clearTimeout(t2); };
@@ -516,26 +533,25 @@ function Session() {
                   {" "}({ratingDelta >= 0 ? "+" : ""}{ratingDelta})
                 </p>
               )}
-              {result.fen_before ? (
-                <div className="mt-1 space-y-1">
+              {result.fen_before && (
+                <div className="mt-2 space-y-2">
                   {result.moment_label && (
                     <span className={`chip ${result.moment_kind === "decisive" ? "border-bad/50 text-bad" : result.moment_kind === "missed" ? "border-warn/50 text-warn" : ""}`}>{result.moment_label}</span>
                   )}
-                  <p>Melhor: <b><SanText san={result.best_san} /></b>.{result.why_best && <> <WhyText text={result.why_best} /></>}</p>
+                  {/* one card per move: the game's, the one you tried now (when it was another wrong one), the best */}
+                  {cards.map((c) => (
+                    <MoveCardView key={c.role} c={c} line={walks[c.role] ?? []} active={lineKind === c.role} step={step}
+                      onPick={(i) => pick(c.role, i)} />
+                  ))}
                   <p className="text-sm text-muted">
-                    {result.your_move_san && result.your_move_san !== result.your_game_move
-                      ? <>Você jogou <SanText san={result.your_move_san} />; na partida tinha sido <SanText san={result.your_game_move} />.</>
-                      : <>Na partida você jogou <SanText san={result.your_game_move} />.</>}
+                    <button className="link" onClick={() => showStep(-1)}>posição inicial</button>
+                    {step != null && <> · <button className="link" onClick={() => showStep(null)}>voltar ao tabuleiro</button></>}
+                    <span className="text-faint"> · clique nos lances ou use ← →</span>
                   </p>
-                  {result.why ? <p className="text-sm"><WhyText text={result.why} /></p>
-                    : !result.correct && (result.refutation_san?.length ?? 0) >= 2 && (
-                      <p className="text-sm">Depois de <SanText san={result.refutation_san[0]} />, ele ganha vantagem com <SanText san={result.refutation_san[1]} />.</p>
-                    )}
-                  {result.time_note && <p className="text-sm font-bold text-warn">⏱ {result.time_note}</p>}
                   <p className="text-sm text-muted">{result.next_in_days == null ? "Dominado: esta posição não volta mais."
                     : result.next_in_days <= 1 ? "Volta amanhã." : `Volta em ${result.next_in_days} dias.`}</p>
                 </div>
-              ) : result.best_san && <p className="mt-1">Melhor: <b><SanText san={result.best_san} /></b>. Na partida você jogou <SanText san={result.your_game_move} />.</p>}
+              )}
             </div>
             {rStep?.completed && (
               <div className="rounded-lg border border-good/40 bg-good/10 px-4 py-3">
@@ -551,19 +567,10 @@ function Session() {
               <button className="btn" onClick={() => setView("analysis")}>Analisar posição <span className="kbd">A</span></button>
             </div>
 
-            {solution.length > 0 && (
+            {!result.fen_before && solution.length > 0 && (
               <div>
-                {result.fen_before && (result.refutation_uci?.length ?? 0) > 0 && (
-                  <div className="mb-2 flex flex-wrap gap-2">
-                    <button className={`btn btn-sm ${lineKind === "refutation" ? "border-pen text-pen" : ""}`} onClick={() => { setLineKind("refutation"); setStep(null); }}>
-                      Por que <SanText san={result.your_move_san ?? result.your_game_move} /> falha</button>
-                    <button className={`btn btn-sm ${lineKind === "best" ? "border-pen text-pen" : ""}`} onClick={() => { setLineKind("best"); setStep(null); }}>
-                      O melhor lance</button>
-                  </div>
-                )}
                 <div className="mb-1 flex items-center gap-2 text-sm text-muted">
-                  {result.fen_before ? (lineKind === "refutation" ? "O que acontece depois do seu lance" : "A melhor linha") : "Solução"}
-                  <span className="text-faint">(clique ou use ← →)</span></div>
+                  Solução <span className="text-faint">(clique ou use ← →)</span></div>
                 <div className="flex flex-wrap gap-1">
                   <button className={`move border border-rule ${step === -1 ? "bg-pen/15" : ""}`} onClick={() => showStep(-1)}>início</button>
                   {solution.map((m, i) => (
@@ -610,6 +617,44 @@ function Session() {
           </div>
         )}
       </aside>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ the three moves of a game position */
+type Role = "game" | "attempt" | "best";
+type MoveCard = {
+  role: Role; uci: string; san: string; why: string | null; line_uci: string[]; line_san: string[];
+  repeated?: boolean; time_note?: string | null; found?: boolean; also_good?: string | null;
+};
+const CARD_TITLE: Record<Role, string> = { game: "Na partida", attempt: "Agora", best: "Melhor" };
+const CARD_TONE: Record<Role, string> = { game: "border-bad/60", attempt: "border-warn/70", best: "border-good/60" };
+
+/** One move of the feedback: what it is, one sentence on why, and its line to replay on the board. */
+function MoveCardView({ c, line, active, step, onPick }: {
+  c: MoveCard; line: { san: string }[]; active: boolean; step: number | null; onPick: (i: number) => void;
+}) {
+  return (
+    <div className={`rounded-r-md border-l-4 py-2 pl-3 pr-2 ${CARD_TONE[c.role]} ${active ? "bg-pen/10" : ""}`}>
+      <p className="flex flex-wrap items-baseline gap-x-2">
+        <span className="text-sm text-muted">{CARD_TITLE[c.role]}</span>
+        <b className={c.role === "best" ? "text-good" : "text-bad"}><SanText san={c.san} /></b>
+        {c.found && <span className="text-sm text-good">você achou ✓</span>}
+      </p>
+      {c.why && <p className="text-sm"><WhyText text={c.why} /></p>}
+      {c.repeated && <p className="text-sm text-muted">Agora você jogou o mesmo lance de novo.</p>}
+      {c.also_good && <p className="text-sm text-muted">Seu lance, <SanText san={c.also_good} />, também serve.</p>}
+      {c.time_note && <p className="text-sm font-bold text-warn">⏱ {c.time_note}</p>}
+      {line.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap gap-1">
+          {line.map((m, i) => (
+            <button key={i} className={`move border ${active && step === i ? "border-pen bg-pen/15" : "border-rule"} ${i % 2 ? "text-muted" : ""}`}
+              onClick={() => onPick(i)}>
+              <SanText san={m.san} />
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

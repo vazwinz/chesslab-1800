@@ -208,6 +208,54 @@ def _sans(fen: str, ucis: list[str]) -> list[str]:
     return out
 
 
+def _best_line(gm: GameMistake, comparison: dict | None) -> list[str]:
+    """The best move's line: the analysis' own; older analyses can have none (it happened in real
+    data), then the line the comparison of the attempt just found for that move, or a short search."""
+    pv = [str(u) for u in (gm.pv or [])]
+    if pv[:1] == [gm.best_uci]:
+        return pv
+    fresh = ((comparison or {}).get("best") or {}).get("pv") or []
+    if fresh[:1] == [gm.best_uci]:
+        return [str(u) for u in fresh]
+    try:
+        lines = get_engine("train").analyse(chess.Board(gm.fen_before), depth=ERROR_ANALYSIS_DEPTH,
+                                            root_moves=[chess.Move.from_uci(gm.best_uci)])
+        if lines and lines[0].pv[:1] == [gm.best_uci]:
+            return list(lines[0].pv)
+    except (EngineUnavailable, ValueError) as exc:
+        log.warning("no line for the best move: %s", exc)
+    return [gm.best_uci]
+
+
+def _explained_moves(gm: GameMistake, tried: str | None, correct: bool, comparison: dict | None,
+                     time_note: str | None) -> list[dict]:
+    """The feedback on a game position, one card per move, in this order: the move you played in the
+    game; the move you tried now, when it was another wrong one (the same wrong move again is said
+    on the game's card); the best move. Each has one sentence and a short line to replay."""
+    fen, detail = gm.fen_before, gm.detail or {}
+    tried_san = (_sans(fen, [tried]) or [tried])[0] if tried else None
+    game_line = _shown(fen, _refutation_line(gm))
+    cards = [{"role": "game", "uci": gm.move_uci, "san": gm.move_san,
+              "why": motifs.explain_wrong(fen, game_line, gm.eval_before_cp, gm.eval_after_cp, gm.best_san),
+              "line_uci": game_line, "line_san": _sans(fen, game_line),
+              "repeated": bool(tried and not correct and tried == gm.move_uci), "time_note": time_note}]
+    if tried and not correct and tried != gm.move_uci:
+        cmp = comparison or {}
+        own = (cmp.get("user_line") or {}).get("pv") or []
+        line = _shown(fen, own if own[:1] == [tried] else [tried])
+        cards.append({"role": "attempt", "uci": tried, "san": tried_san,
+                      "why": motifs.explain_wrong(fen, line, cmp.get("best_cp"), cmp.get("user_cp"), gm.best_san),
+                      "line_uci": line, "line_san": _sans(fen, line)})
+    best_line = _shown(fen, _best_line(gm, comparison))
+    threat = detail.get("threat_move") if (detail.get("threat_cp") or 0) >= 100 else None
+    cards.append({"role": "best", "uci": gm.best_uci, "san": gm.best_san,
+                  "why": motifs.explain_best(fen, best_line, threat, gm.eval_before_cp),
+                  "line_uci": best_line, "line_san": _sans(fen, best_line),
+                  "found": bool(correct and tried == gm.best_uci),
+                  "also_good": tried_san if (correct and tried and tried != gm.best_uci) else None})
+    return cards
+
+
 def _intervention_exercise(db: Session, sess: TrainingSession, asg: InterventionAssignment) -> dict:
     spec = interventions.exercise_spec(db, asg)
     if spec.get("interleave_with_due_review"):
@@ -585,23 +633,10 @@ def finish(db: Session, a: Attempt, correct: bool, total_ms: int, hesitation: di
         gm = db.get(GameMistake, a.game_mistake_id)
         g = db.get(Game, gm.game_id)
         kind = moments.kind_of((g.metrics or {}).get("wins") if g else None, gm.ply)
-        # the move you just played when it was another wrong one; else (gave up, or the same) the game's
-        tried = (a.moves_played or [None])[0]
-        own = tried if (tried and not correct and tried != gm.move_uci) else None
-        line_of_own = ((comparison or {}).get("user_line") or {}).get("pv") or []
-        refutation = _shown(gm.fen_before, line_of_own if own and line_of_own[:1] == [own] else _refutation_line(gm))
-        your_san = _sans(gm.fen_before, [own])[0] if own else gm.move_san
-        best_line = _shown(gm.fen_before, list(gm.pv or []))
-        detail = gm.detail or {}
-        threat = detail.get("threat_move") if (detail.get("threat_cp") or 0) >= 100 else None
-        out.update({"best_san": gm.best_san, "your_game_move": gm.move_san, "your_move_san": your_san,
-                    "comparison": comparison, "why_best": motifs.why_best(gm.fen_before, best_line, threat),
-                    "category": gm.category, "fen_before": gm.fen_before,
-                    "refutation_uci": refutation, "refutation_san": _sans(gm.fen_before, refutation),
-                    "best_line_uci": best_line, "best_line_san": _sans(gm.fen_before, best_line),
+        note = moments.time_note(kind, gm.think_s, (g.metrics or {}).get("median_think_s") if g else None)
+        out.update({"comparison": comparison, "category": gm.category, "fen_before": gm.fen_before,
+                    "moves": _explained_moves(gm, (a.moves_played or [None])[0], correct, comparison, note),
                     "moment_kind": kind, "moment_label": moments.KIND_LABEL[kind],
-                    "why": motifs.describe(gm.fen_before, refutation),
-                    "time_note": moments.time_note(kind, gm.think_s, (g.metrics or {}).get("median_think_s") if g else None),
                     "next_in_days": moments.next_return_in(db, gm.id)})
     if a.candidates:
         out["candidates"] = _score_candidates(db, a)
