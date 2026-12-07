@@ -421,6 +421,12 @@ def _game_position_move(db: Session, a: Attempt, uci: str, elapsed: int, hesitat
         a.cp_loss = comparison["cp_loss"]
     except EngineUnavailable:
         correct = mv.uci() == gm.best_uci
+    # the game's analysis went deeper than this quick check and has the last word on its own two
+    # moves: the one the feedback shows as the best always counts, the game's mistake never does
+    if mv.uci() == gm.best_uci:
+        correct = True
+    elif mv.uci() == gm.move_uci:
+        correct = False
     if not correct:
         a.fail_ply, a.expected_move = 0, gm.best_uci
     return finish(db, a, correct=correct, total_ms=elapsed, hesitation=hesitation, comparison=comparison)

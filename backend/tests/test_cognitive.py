@@ -146,8 +146,8 @@ def test_game_import_analysis_and_recurring_patterns(client):
     sid = client.post("/api/sessions", json={"kind": "own_mistakes"}).json()["id"]
     ex = client.post(f"/api/sessions/{sid}/next").json()
     assert ex["kind"] == "game_position" and "lance melhor" in ex["prompt"]
-    res = solve(client, ex, correct=True)
-    assert res["correct"] is True and res["comparison"]["verdict"] == "good"
+    res = solve(client, ex, correct=True)  # the analysis' best move: it always counts, whatever the quick check says
+    assert res["correct"] is True and [m["role"] for m in res["moves"]] == ["game", "best"]
 
 
 # ------------------------------------------------------------------ retention

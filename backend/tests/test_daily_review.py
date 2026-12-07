@@ -196,9 +196,50 @@ def test_finding_the_best_move_marks_it_found_and_keeps_the_game_move_card(clien
     assert _roles(r)["best"]["found"] is True
 
 
-@needs_engine
-def test_another_good_move_is_named_on_the_best_card(client, db):
+class _QuickCheck:
+    """Stands in for the training engine: every answer gets the verdict given, whatever the move."""
+
+    def __init__(self, verdict: str):
+        self.verdict = verdict
+
+    def compare_move(self, board, move, depth=None):
+        u = move.uci()
+        return {"best": {"pv": []}, "user_line": {"pv": [u]}, "user_move": u, "user_san": board.san(move),
+                "user_cp": 0, "best_cp": 0, "cp_loss": 0 if self.verdict == "good" else 120,
+                "verdict": self.verdict, "is_best": False}
+
+    def analyse(self, *args, **kwargs):
+        return []
+
+
+def test_the_move_shown_as_the_best_always_counts(client, db, monkeypatch):
+    """The quick check of an answer (depth 12) can disagree with the game's analysis, which went
+    deeper: the move the feedback calls the best must never be marked wrong (it was, on CI)."""
+    from app.services import trainer
+
     _seed_knight(db)
+    monkeypatch.setattr(trainer, "get_engine", lambda role="analysis": _QuickCheck("inaccuracy"))
+    ex = client.post(f"/api/sessions/{_start(client)}/next").json()
+    r = client.post(f"/api/attempts/{ex['attempt_id']}/move", json={"uci": "d1d4"}).json()
+    assert r["correct"] is True and _roles(r)["best"]["found"] is True
+
+
+def test_the_game_move_never_counts(client, db, monkeypatch):
+    """...and the move that was the mistake in the game is never marked right."""
+    from app.services import trainer
+
+    _seed_knight(db)
+    monkeypatch.setattr(trainer, "get_engine", lambda role="analysis": _QuickCheck("good"))
+    ex = client.post(f"/api/sessions/{_start(client)}/next").json()
+    r = client.post(f"/api/attempts/{ex['attempt_id']}/move", json={"uci": "e1f1"}).json()
+    assert r["correct"] is False and _roles(r)["game"]["repeated"] is True
+
+
+def test_another_good_move_is_named_on_the_best_card(client, db, monkeypatch):
+    from app.services import trainer
+
+    _seed_knight(db)
+    monkeypatch.setattr(trainer, "get_engine", lambda role="analysis": _QuickCheck("good"))  # no engine coin-flip
     ex = client.post(f"/api/sessions/{_start(client)}/next").json()
     r = client.post(f"/api/attempts/{ex['attempt_id']}/move", json={"uci": "d1d3"}).json()  # also saves the queen
     assert r["correct"] is True
