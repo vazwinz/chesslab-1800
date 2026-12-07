@@ -33,7 +33,8 @@ Fixed during this check: the launcher ignored `CHESSLAB_DATA_DIR` for `aura.log`
 
 ## Verified for 0.6.2
 
-- **Backend tests**: 247. On the developer's PC (Windows 11) 243 pass with Stockfish 17.1 and 4 are skipped (2 Linux helper tests, 2 launcher tests while AURA is open).
+- **Backend tests**: 249. On the developer's PC (Windows 11) 245 pass with Stockfish 17.1 and 4 are skipped (2 Linux helper tests, 2 launcher tests while AURA is open).
+- **CI caught one**: on Windows, the import test played the analysis' best move and the quick check (depth 12) marked it wrong; on Ubuntu it passed. Fixed in the app (the analysis has the last word on its own best move and on the game's mistake), with tests that force the disagreement both ways through a stand-in engine.
 - **The three cards in a browser, on the owner's two real attempts of 30/11** (the two positions copied read-only into a temporary database). Answering the ♕b8 position with ♗b5: "Na partida ♕b8: Depois de ♕b8, a vantagem some e o jogo fica igual.", "Agora ♗b5: Depois de ♗b5, ele responde f4 e a vantagem passa para ele." (the board replayed ♗b5 f4) and "Melhor f4: f4 ataca a dama.", each with its line. 0.6.1 had shown only ♕b8 b3 and no line for the best move (that mistake's stored best line is empty). On the other position ♖c2+ was judged good this time: two cards, and "Seu lance, ♖c2+, também serve." on the best one. A move clicked on another card moves the board to that line, and ← → follow it. At phone width (375 px) the cards stack with no sideways scroll.
 - **The ladder at night**: an answer at 23:30 local is due the next day (a test turns the local time into stored UTC the same way the app does).
 
