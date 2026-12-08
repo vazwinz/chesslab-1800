@@ -26,7 +26,8 @@ export type Exercise = {
   complexity?: number;
   /** a moment of today's session of "Seus erros de partida" (null: the old pool after it) */
   moment?: { index: number; total: number; source: "new" | "return" } | null;
-  context?: { opponent: string | null; move_number: number; clock_s: number | null };
+  context?: { opponent: string | null; move_number: number; clock_s: number | null;
+    opening?: string | null; times?: number; left?: number };  // the last three: "Minhas aberturas"
 };
 
 export type Ribbon = "ok" | "bad" | "time";

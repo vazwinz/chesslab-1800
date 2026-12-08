@@ -34,7 +34,7 @@ export default function Train() {
   const start = useCallback(async (kind: string, themeKey?: string) => {
     setErr(null);
     try {
-      const s = await api.post("/api/sessions", { kind, theme: kind === "theme" ? themeKey : undefined });
+      const s = await api.post("/api/sessions", { kind, theme: kind === "theme" || kind === "own_openings" ? themeKey : undefined });
       useTrain.getState().set({ session: { id: s.id, kind, theme: s.theme }, ex: null, result: null, ribbon: [], fen: "" });
     } catch (e: any) {
       setErr(e.message);
@@ -42,18 +42,20 @@ export default function Train() {
   }, []);
 
   // "?modo=loop" from another screen: start that mode, or switch to it if another session is open
+  // ("?modo=own_openings&abertura=<id>": the positions of one of your openings)
   useEffect(() => {
     const m = params.get("modo");
     if (!m || puzzleCount == null) return;
+    const opening = m === "own_openings" ? params.get("abertura") ?? undefined : undefined;
     setParams({}, { replace: true });
-    if (st.session?.kind === m) return;
-    if (!puzzleCount && m !== "own_mistakes") return;
+    if (st.session?.kind === m && (m !== "own_openings" || (st.session.theme ?? undefined) === opening)) return;
+    if (!puzzleCount && !NO_PUZZLES_NEEDED.includes(m)) return;
     void (async () => {
       if (st.session) {
         await api.post(`/api/sessions/${st.session.id}/end`).catch(() => {});
         useTrain.getState().reset();
       }
-      await start(m);
+      await start(m, opening);
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [params, puzzleCount]);
@@ -105,13 +107,17 @@ export default function Train() {
                 {Object.entries(meta.categories).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
               </select>
             )}
-            <button className="btn" onClick={() => start(m.kind, theme)} disabled={!puzzleCount && m.kind !== "own_mistakes"}>Começar</button>
+            <button className="btn" onClick={() => start(m.kind, m.kind === "theme" ? theme : undefined)}
+              disabled={!puzzleCount && !NO_PUZZLES_NEEDED.includes(m.kind)}>Começar</button>
           </li>
         ))}
       </ul>
     </div>
   );
 }
+
+/** Modes made of positions from your own games: they work before any puzzle is downloaded. */
+const NO_PUZZLES_NEEDED = ["own_mistakes", "own_openings"];
 
 /* ------------------------------------------------------------------ the session */
 /** Milliseconds since the exercise was shown. The clock starts after the opponent's move has been
@@ -138,6 +144,8 @@ function Session() {
   const [lineKind, setLineKind] = useState<Role>("best");
   // "Seus erros de partida": the day's session is over and the old pool comes next
   const [dayDone, setDayDone] = useState<{ newGames: number; ok: number; total: number; noMore?: boolean } | null>(null);
+  // "Minhas aberturas": every position was served once (the server's closing words)
+  const [openingsDone, setOpeningsDone] = useState<string | null>(null);
   const hadMoments = useRef(false);
   const hes = useRef<Hesitation>({ selection_changes: 0, cancelled_drags: 0, piece_selections: 0 });
   const seq = useRef(0);
@@ -199,7 +207,8 @@ function Session() {
           const total = r?.total ?? 0;
           const ok = useTrain.getState().ribbon.slice(-total).filter((x) => x === "ok").length;
           setDayDone({ newGames: r?.new_games ?? 0, ok, total, noMore: true });
-        } else setErr(e.message);
+        } else if (session.kind === "own_openings" && e.status === 409) setOpeningsDone(e.message);
+        else setErr(e.message);
       }
     } finally {
       if (my === seq.current) setBusy(false);
@@ -457,6 +466,17 @@ function Session() {
 
       <aside className="min-w-0 space-y-5">
         {err && <ErrorNote>{err}{!ex && <button className="link ml-2" onClick={() => void next()}>Tentar de novo</button>}</ErrorNote>}
+        {openingsDone && (
+          <div className="space-y-3 rounded-lg border border-good/40 bg-good/10 p-4">
+            <p className="text-lg font-bold text-good">Posições feitas ✓</p>
+            {ribbon.length > 0 && <p className="text-sm">{ribbon.filter((r) => r === "ok").length} de {ribbon.length} certos.</p>}
+            <p className="text-sm">{openingsDone}</p>
+            <div className="flex flex-wrap gap-2">
+              <Link className="btn-primary" to="/aberturas" onClick={() => void end()}>Voltar às aberturas</Link>
+              <button className="btn-quiet" onClick={end}>Encerrar</button>
+            </div>
+          </div>
+        )}
         {dayDone && (
           <div className="space-y-3 rounded-lg border border-good/40 bg-good/10 p-4">
             <p className="text-lg font-bold text-good">Sessão do dia feita ✓</p>
@@ -482,8 +502,9 @@ function Session() {
             <div>
               <p className="text-lg font-bold">{ex.solver_color === "white" ? "Brancas jogam" : "Pretas jogam"}</p>
               {ex.context && (
-                <p className="text-sm text-muted">vs. {ex.context.opponent ?? "?"} · lance {ex.context.move_number}
-                  {ex.context.clock_s != null && <> · você tinha {clock(ex.context.clock_s * 1000)}</>}</p>
+                <p className="text-sm text-muted">{ex.context.opening && <>{ex.context.opening} · </>}vs. {ex.context.opponent ?? "?"} · lance {ex.context.move_number}
+                  {ex.context.clock_s != null && <> · você tinha {clock(ex.context.clock_s * 1000)}</>}
+                  {(ex.context.times ?? 0) > 1 && <> · você errou aqui em {ex.context.times} partidas</>}</p>
               )}
               {ex.prompt ? <p className="text-muted">{ex.prompt}</p> : (
                 <p className="text-muted">
@@ -521,7 +542,7 @@ function Session() {
           </div>
         )}
 
-        {result && !dayDone && (
+        {result && !dayDone && !openingsDone && (
           <div className="space-y-5">
             <div>
               <p className={`text-xl font-bold ${severityTone}`}>

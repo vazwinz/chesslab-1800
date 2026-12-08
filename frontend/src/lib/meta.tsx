@@ -36,11 +36,11 @@ export function useMeta() {
 export const SESSION_KINDS: Record<string, string> = {
   loop: "Treino em ciclo", mixed: "Puzzles mistos", theme: "Um tema", blind: "Cálculo às cegas",
   candidates: "Lances candidatos", retention: "Revisão espaçada", pressure: "Pressão de relógio",
-  endgame: "Puzzles de final", own_mistakes: "Meus erros de partida",
+  endgame: "Puzzles de final", own_mistakes: "Meus erros de partida", own_openings: "Minhas aberturas",
 };
 export const MODE_LABEL: Record<string, string> = {
   standard: "Puzzle", assessment: "Medição", intervention: "Intervenção", retention: "Revisão", pressure: "Pressão",
-  blind: "Às cegas", candidates: "Candidatos", daily_review: "Sessão do dia",
+  blind: "Às cegas", candidates: "Candidatos", daily_review: "Sessão do dia", opening: "Abertura",
 };
 export const LOOP_PHASE: Record<string, string> = {
   measure: "medir", diagnose: "diagnosticar", intervene: "intervir", practice: "praticar", reassess: "reavaliar",
@@ -58,4 +58,5 @@ export const TRAIN_MODES: { kind: string; when: string; help?: string }[] = [
   { kind: "pressure", when: "Relógio cada vez mais curto. Use se você erra muito com pouco tempo nas partidas.", help: "pressure" },
   { kind: "endgame", when: "Puzzles de final do banco do Lichess." },
   { kind: "own_mistakes", when: "Começa pelos momentos que mais valem das suas partidas de hoje e pelos que voltam para revisão. Ache o lance melhor." },
+  { kind: "own_openings", when: "As posições onde veio o seu primeiro erro nas aberturas que você mais joga, uma vez cada. Use para não perder a partida logo no começo." },
 ];

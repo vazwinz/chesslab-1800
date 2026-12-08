@@ -13,13 +13,14 @@ from sqlalchemy.orm import Session
 from ..cognitive import attention, interventions, loop, pressure, retention
 from ..cognitive.error_dna import CATEGORIES, DecisionFeatures, classify, engine_features, phase_of
 from ..models import Attempt, Game, GameMistake, InterventionAssignment, Puzzle, RatingPoint, TrainingSession, utcnow
-from . import adaptive, moments, motifs, puzzles
+from . import adaptive, moments, motifs, my_openings, puzzles
 from .engine import EngineUnavailable, get_engine
 from .explain import explain
 from .rating import current_rating, expected_score, glicko_update
 
 log = logging.getLogger(__name__)
-SESSION_KINDS = ["mixed", "theme", "blind", "candidates", "retention", "pressure", "endgame", "own_mistakes", "loop"]
+SESSION_KINDS = ["mixed", "theme", "blind", "candidates", "retention", "pressure", "endgame", "own_mistakes", "own_openings",
+                 "loop"]
 ERROR_ANALYSIS_DEPTH = 12
 UNRATED_MODES = ("pressure",)
 
@@ -157,6 +158,26 @@ def _session_exercise(db: Session, sess: TrainingSession) -> dict | None:
             "prompt": "Ache o melhor lance.",
             "moment": {"index": i + 1, "total": len(items), "source": item["source"]},
             "context": {"opponent": (g.black if user_white else g.white) if g else None,
+                        "move_number": chess.Board(gm.fen_before).fullmove_number, "clock_s": gm.clock_s}})
+    return None
+
+
+def _opening_exercise(db: Session, sess: TrainingSession) -> dict | None:
+    """The next position where your first mistake fell in your openings (one opening, by its id in
+    the session's theme, or all of them), each once a session; None when they are done."""
+    served = set(db.execute(select(Attempt.game_mistake_id).where(Attempt.session_id == sess.id)).scalars())
+    items = [it for it in my_openings.training(db, sess.theme) if it["mistake_id"] not in served]
+    for i, item in enumerate(items):
+        gm = db.get(GameMistake, item["mistake_id"])
+        if gm is None:
+            continue
+        g = db.get(Game, gm.game_id)
+        user_white = (g.user_color if g else "white") == "white"
+        a = _new_attempt(db, sess, "opening", gm=gm)
+        return _payload(a, gm=gm, extra={
+            "prompt": "Ache o melhor lance.",
+            "context": {"opponent": (g.black if user_white else g.white) if g else None, "opening": item["opening"],
+                        "times": item["times"], "left": len(items) - i - 1,
                         "move_number": chess.Board(gm.fen_before).fullmove_number, "clock_s": gm.clock_s}})
     return None
 
@@ -316,6 +337,13 @@ def next_exercise(db: Session, sess: TrainingSession) -> dict:
                 raise NoExercise("Sessão do dia feita. Não há outro erro de partida para revisar agora: "
                                  "os que você viu voltam nos próximos dias.")
             raise NoExercise("Ainda não há erros de partidas analisadas. Importe suas partidas em Partidas e espere a análise.")
+        db.commit()
+        return ex
+    if kind == "own_openings":
+        ex = _opening_exercise(db, sess)
+        if ex is None:
+            raise NoExercise("Pronto: você passou por todas as posições. As que você errou voltam amanhã na revisão "
+                             "do dia; as que acertou, em alguns dias.")
         db.commit()
         return ex
     if kind == "pressure":

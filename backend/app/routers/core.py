@@ -14,7 +14,7 @@ from ..config import settings
 from ..db import get_db
 from ..timeutil import iso
 from ..models import Attempt, EngineCache, Game, Puzzle, Repertoire, RepertoireLine, TrainingSession, utcnow
-from ..services import dashboard, endgames, openings, prefs, puzzles, routine, trainer
+from ..services import dashboard, endgames, my_openings, openings, prefs, puzzles, routine, trainer
 from ..services.engine import EngineUnavailable, get_engine
 from ..services import game_jobs
 from ..services.games import analyze_game, import_pgn, set_user_color
@@ -148,7 +148,8 @@ def random_puzzle(min_rating: int = 800, max_rating: int = 3000, theme: str | No
 
 # ---------------------------------------------------------------- training
 class SessionIn(BaseModel):
-    kind: Literal["mixed", "theme", "blind", "candidates", "retention", "pressure", "endgame", "own_mistakes", "loop"]
+    kind: Literal["mixed", "theme", "blind", "candidates", "retention", "pressure", "endgame", "own_mistakes", "own_openings",
+                  "loop"]
     theme: str | None = None
 
 
@@ -579,6 +580,12 @@ def line_study(lid: int, depth: int = Query(16, ge=6, le=30), db: Session = Depe
     except EngineUnavailable as exc:
         out["engine_plans"], out["engine_error"] = [], str(exc)
     return out
+
+
+@router.get("/openings/from-games")
+def openings_from_games(db: Session = Depends(get_db)):
+    """Your openings built from your games: the lines you play most and where you go wrong first."""
+    return my_openings.summary(db)
 
 
 @router.get("/openings/mistakes")

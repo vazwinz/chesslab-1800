@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import Board from "../components/Board";
+import MyOpenings from "../components/MyOpenings";
 import { Empty, ErrorNote, PageHeader, SanText } from "../components/ui";
 import { api } from "../lib/api";
 import { tryMove, walk, whiteScore, evalLabel } from "../lib/chess";
@@ -78,8 +79,13 @@ export default function Openings() {
 
   return (
     <div>
-      <PageHeader title="Aberturas" purpose="Monte o seu repertório, treine os lances de memória e veja a estrutura de peões e os planos do Stockfish no fim de cada linha. Use quando você já sabe as aberturas que joga." />
+      <PageHeader title="Aberturas" purpose="As aberturas que você joga, tiradas das suas partidas: onde vem o seu primeiro erro em cada uma e um treino só dessas posições. Embaixo, o repertório que você digita, para treinar as linhas de memória e ver os planos." />
       {err && <div className="mb-4"><ErrorNote>{err}</ErrorNote></div>}
+      <section className="mb-10 space-y-3">
+        <h2>Das suas partidas</h2>
+        <MyOpenings />
+      </section>
+      <h2 className="mb-3">Seu repertório</h2>
       <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <div className="min-w-0 space-y-6">
           <div className="flex flex-wrap gap-2">
