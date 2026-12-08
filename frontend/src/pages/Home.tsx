@@ -5,6 +5,7 @@ import { ChartTip, NumbersTable } from "../components/charts";
 import Help from "../components/Help";
 import RoutinePanel from "../components/RoutinePanel";
 import AlertCard from "../components/AlertCard";
+import ImportProblem from "../components/ImportProblem";
 import { Bar, Empty, ErrorNote, Metric, PageHeader, Spinner } from "../components/ui";
 import { api } from "../lib/api";
 import { dateTime, dayShort, num, pct, secs } from "../lib/format";
@@ -57,7 +58,7 @@ export default function Home() {
         </section>
       )}
 
-      <div className="mb-4"><AlertCard /></div>
+      <div className="mb-4 space-y-3 empty:hidden"><ImportProblem /><AlertCard /></div>
       {routine && <div className="mb-10"><RoutinePanel r={routine} onChange={setRoutine} /></div>}
 
       <section className="mb-10">

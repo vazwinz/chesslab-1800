@@ -154,7 +154,8 @@ function GamesList() {
           <div className="flex flex-wrap items-center gap-3">
             <span className="font-bold">
               {running ? (job.phase === "download" ? "Baixando partidas do Chess.com…" : "Analisando as partidas com o Stockfish") :
-                job.status === "failed" ? "A análise parou" : job.status === "cancelled" ? "Análise cancelada" : "Pronto"}
+                job.status === "failed" ? "A análise parou" : job.status === "cancelled" ? "Análise cancelada" :
+                job.errors?.length ? "Terminou com problemas" : "Pronto"}
             </span>
             {running && job.total > 0 && <span className="tnum text-sm text-muted">{num(job.done)} de {num(job.total)}{job.eta_s ? `, falta ${duration(job.eta_s)}` : ""}</span>}
             {running && <button className="btn-quiet btn-sm ml-auto" onClick={() => api.post("/api/games/jobs/cancel").then(kick)}>Cancelar</button>}

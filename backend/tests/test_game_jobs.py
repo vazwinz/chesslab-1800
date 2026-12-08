@@ -87,3 +87,48 @@ def test_auto_import_takes_last_month_too_on_the_first_two_days(db, calls):
     game_jobs.maybe_auto_import(db, now=datetime(2026, 12, 2, 10, 0))
     game_jobs.maybe_auto_import(db, now=datetime(2026, 12, 3, 12, 0))
     assert [m for _, m, _ in calls] == [2, 1]
+
+
+def test_a_new_username_is_tried_at_once(db, calls):
+    """After a rename the new name should not wait out the hour the old one used."""
+    t = datetime(2026, 12, 7, 23, 0)
+    prefs.update_prefs(db, {"chesscom_username": "OldName"})
+    assert game_jobs.maybe_auto_import(db, now=t) is True
+    prefs.update_prefs(db, {"chesscom_username": "NewName"})
+    assert game_jobs.maybe_auto_import(db, now=t + timedelta(minutes=5)) is True
+    assert game_jobs.maybe_auto_import(db, now=t + timedelta(minutes=10)) is False
+    assert [u for u, _, _ in calls] == ["OldName", "NewName"]
+
+
+# ------------------------------------------------------------------ a renamed account
+def test_a_renamed_account_does_not_bring_its_games_back(db):
+    """Chess.com shows a renamed account's old games under the new name: they are the games
+    already here, not new ones."""
+    from app.services.games import import_pgn
+
+    from .conftest import PGN_FIXTURE
+
+    pgn = PGN_FIXTURE.read_text()
+    first = import_pgn(db, pgn, player_names=["TestUser"])
+    again = import_pgn(db, pgn.replace("TestUser", "NewName"), player_names=["TestUser", "NewName"])
+    assert first["imported"] == 4 and again["imported"] == 0 and again["duplicates"] == 4
+
+
+def test_the_same_chesscom_link_is_the_same_game(db):
+    from app.services.games import import_pgn
+
+    g = ('[Event "Live Chess"]\n[Site "Chess.com"]\n[Date "2026.11.20"]\n[White "{me}"]\n[Black "Ana"]\n'
+         '[Result "1-0"]\n[Link "https://www.chess.com/game/live/123"]\n\n1. e4 e5 1-0\n\n')
+    import_pgn(db, g.format(me="OldName"), player_names=["OldName"])
+    again = import_pgn(db, g.format(me="NewName"), player_names=["OldName", "NewName"])
+    assert again["imported"] == 0 and again["duplicates"] == 1
+
+
+def test_two_short_games_on_the_same_day_are_both_kept(db):
+    """Without a game link only a real game (12 plies or more) is matched across names: two
+    opponents who both resigned after 1. e4 e5 on the same day are two games."""
+    from app.services.games import import_pgn
+
+    g = ('[Event "x"]\n[Site "test"]\n[Date "2026.10.05"]\n[White "TestUser"]\n[Black "{opp}"]\n'
+         '[Result "1-0"]\n\n1. e4 e5 1-0\n\n')
+    assert import_pgn(db, g.format(opp="Ana") + g.format(opp="Bia"), player_names=["TestUser"])["imported"] == 2

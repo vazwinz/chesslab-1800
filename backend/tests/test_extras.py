@@ -100,6 +100,11 @@ class _ChessCom(BaseHTTPRequestHandler):
         if self.path == "/pub/player/testuser/games/archives":
             body = f'{{"archives": ["{base}/pub/player/testuser/games/2026/09", "{base}/pub/player/testuser/games/2026/10"]}}'
             ctype = "application/json"
+        elif self.path == "/pub/player/halfgone/games/archives":  # its newest month answers 404
+            body = f'{{"archives": ["{base}/pub/player/halfgone/games/2026/10", "{base}/pub/player/halfgone/games/2026/11"]}}'
+            ctype = "application/json"
+        elif self.path == "/pub/player/gone/games/archives":  # listed, but the month answers 404 (a renamed account)
+            body, ctype = f'{{"archives": ["{base}/pub/player/gone/games/2026/11"]}}', "application/json"
         elif self.path.endswith("/2026/10/pgn"):
             body, ctype = _ChessCom.pgn, "application/x-chess-pgn"
         elif self.path.endswith("/2026/09/pgn"):
@@ -161,6 +166,39 @@ def test_chesscom_unknown_user_is_reported(client, chesscom):
     j = _wait_job(client)
     assert j["errors"] and "não encontrado" in j["errors"][0]
     assert client.post("/api/games/import/chesscom", json={"username": "a b", "months": 1}).status_code == 422
+
+
+def test_a_month_that_fails_does_not_stop_the_others(client, chesscom):
+    client.post("/api/games/import/chesscom", json={"username": "halfgone", "months": 2, "analyze": False})
+    j = _wait_job(client)
+    assert j["imported"] == 4, j
+    assert len(j["errors"]) == 1 and "2026/11" in j["errors"][0] and "404" in j["errors"][0], j
+
+
+def test_the_chesscom_outcome_is_kept_until_it_works_again(client, chesscom):
+    """Home shows a failing import from the day it started failing, until an import works."""
+    client.put("/api/prefs", json={"chesscom_username": "ninguem"})
+    client.post("/api/games/import/chesscom", json={"username": "ninguem", "months": 1})
+    _wait_job(client)
+    first = client.get("/api/games/chesscom/status").json()
+    assert first["ok"] is False and "não encontrado" in first["error"] and first["failing_since"], first
+    client.post("/api/games/import/chesscom", json={"username": "ninguem", "months": 1})
+    _wait_job(client)
+    assert client.get("/api/games/chesscom/status").json()["failing_since"] == first["failing_since"]
+    client.put("/api/prefs", json={"chesscom_username": "testuser"})
+    assert client.get("/api/games/chesscom/status").json()["ok"] is None  # the new name was not tried yet
+    client.post("/api/games/import/chesscom", json={"username": "testuser", "months": 2, "analyze": False})
+    _wait_job(client)
+    ok = client.get("/api/games/chesscom/status").json()
+    assert ok["ok"] is True and ok["failing_since"] is None and ok["imported"] == 4 and ok["last_ok_at"], ok
+
+
+def test_an_import_where_every_month_fails_counts_as_failed(client, chesscom):
+    client.put("/api/prefs", json={"chesscom_username": "gone"})
+    client.post("/api/games/import/chesscom", json={"username": "gone", "months": 1, "analyze": False})
+    _wait_job(client)
+    s = client.get("/api/games/chesscom/status").json()
+    assert s["ok"] is False and "2026/11" in s["error"], s
 
 
 def test_pending_analysis_with_nothing_to_do(client):

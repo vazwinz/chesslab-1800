@@ -300,6 +300,12 @@ def games_import_chesscom(body: ChessComIn):
     return game_jobs.enqueue_chesscom(body.username.strip(), body.months, body.analyze)
 
 
+@router.get("/games/chesscom/status")
+def games_chesscom_status(db: Session = Depends(get_db)):
+    """How the last Chess.com import of the saved username ended, and since when it fails."""
+    return game_jobs.chesscom_status(db)
+
+
 @router.get("/games/jobs")
 def games_job_state():
     return game_jobs.state()

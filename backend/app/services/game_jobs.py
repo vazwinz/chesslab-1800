@@ -8,7 +8,7 @@ import logging
 import threading
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import select
 
@@ -142,13 +142,15 @@ def maybe_auto_import(db, now: datetime | None = None) -> bool:
             return False
         now = now or datetime.now()
         kv = db.get(KV, AUTO_IMPORT_KEY)
-        last = (kv.value or {}).get("at") if kv else None
-        if last and (now - datetime.fromisoformat(last)).total_seconds() < AUTO_IMPORT_EVERY:
+        prev = (kv.value or {}) if kv else {}
+        last = prev.get("at")
+        same_user = str(prev.get("username") or user).lower() == user.lower()  # a new name is tried at once
+        if last and same_user and (now - datetime.fromisoformat(last)).total_seconds() < AUTO_IMPORT_EVERY:
             return False
         if kv is None:
-            db.add(KV(key=AUTO_IMPORT_KEY, value={"at": now.isoformat()}))
+            db.add(KV(key=AUTO_IMPORT_KEY, value={"at": now.isoformat(), "username": user}))
         else:
-            kv.value = {"at": now.isoformat()}
+            kv.value = {"at": now.isoformat(), "username": user}
         db.commit()
         enqueue_chesscom(user, 2 if now.day <= 2 else 1, True)
         return True
@@ -216,28 +218,90 @@ def _run() -> None:
                 _set(done=st["done"] + 1, errors=(st.get("errors") or [])[-9:] + [f"partida {task[1]}: {exc}"])
 
 
+CHESSCOM_KEY = "chesscom_import"  # how the last Chess.com import ended, for Home
+
+
+def _month_label(url: str) -> str:
+    return f"{url.rsplit('/', 2)[-2]}/{url.rsplit('/', 1)[-1]}"
+
+
+def _download_problem(exc: Exception) -> str:
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return f"o Chess.com respondeu {status}" if status else f"sem conexão com o Chess.com ({type(exc).__name__})"
+
+
+def _record_chesscom(username: str, ok: bool, error: str | None = None, imported: int = 0) -> None:
+    """Keep how this Chess.com import ended and, while it keeps failing, since when."""
+    from ..models import KV
+
+    now = datetime.now(timezone.utc).isoformat()
+    with SessionLocal() as db:
+        kv = db.get(KV, CHESSCOM_KEY)
+        prev = dict(kv.value) if kv is not None and isinstance(kv.value, dict) else {}
+        if str(prev.get("username") or "").lower() != username.lower():
+            prev = {}
+        rec = {"username": username, "ok": ok, "error": None if ok else error, "at": now,
+               "failing_since": None if ok else (prev.get("failing_since") if prev.get("ok") is False else None) or now,
+               "last_ok_at": now if ok else prev.get("last_ok_at"), "imported": imported if ok else 0}
+        if kv is None:
+            db.add(KV(key=CHESSCOM_KEY, value=rec))
+        else:
+            kv.value = rec
+        db.commit()
+
+
+def chesscom_status(db) -> dict:
+    """How the last import of the saved Chess.com username ended ("ok": None = not tried yet)."""
+    from ..models import KV
+    from . import prefs
+
+    user = (prefs.get_prefs(db).get("chesscom_username") or "").strip()
+    kv = db.get(KV, CHESSCOM_KEY)
+    rec = dict(kv.value) if kv is not None and isinstance(kv.value, dict) else {}
+    keys = ("ok", "error", "at", "failing_since", "last_ok_at", "imported")
+    if not user or str(rec.get("username") or "").lower() != user.lower():
+        return {"username": user or None, **{k: None for k in keys}}
+    return {"username": user, **{k: rec.get(k) for k in keys}}
+
+
 def _chesscom(username: str, months: int, analyze: bool) -> None:
     from . import chesscom, prefs
     from .games import import_pgn
 
     _set(phase="download", current=f"Chess.com: {username}")
-    urls = chesscom.archives(username)[-max(1, months):]
+    try:
+        urls = chesscom.archives(username)[-max(1, months):]
+    except Exception as exc:
+        _record_chesscom(username, False, str(exc) if isinstance(exc, chesscom.ChessComError)
+                         else f"não consegui falar com o Chess.com ({_download_problem(exc)})")
+        raise
     new_ids: list[int] = []
+    failed: list[str] = []
+    imported = 0
     for i, url in enumerate(reversed(urls)):  # newest month first
         if _cancel.is_set():
             return
-        _set(phase="download", current=f"Chess.com: {url.rsplit('/', 2)[-2]}/{url.rsplit('/', 1)[-1]}",
-             months_done=i, months_total=len(urls))
-        pgn = chesscom.month_pgn(url)
+        _set(phase="download", current=f"Chess.com: {_month_label(url)}", months_done=i, months_total=len(urls))
+        try:
+            pgn = chesscom.month_pgn(url)
+        except Exception as exc:  # one month that fails must not cost the others
+            log.warning("Chess.com month %s failed: %s", url, exc)
+            failed.append(f"não consegui baixar {_month_label(url)} ({_download_problem(exc)})")
+            st = state()
+            _set(errors=(st.get("errors") or [])[-9:] + [f"Chess.com: {failed[-1]}"], months_done=i + 1)
+            continue
         with SessionLocal() as db:
             names = list({username, *prefs.player_names(db)})
             res = import_pgn(db, pgn, None, names, source="chess.com")
             if res["imported"] and username.lower() not in [n.lower() for n in prefs.player_names(db)]:
                 prefs.update_prefs(db, {"player_names": ", ".join([*prefs.player_names(db), username])})
         new_ids += res["game_ids"]
+        imported += res["imported"]
         st = state()
         _set(imported=st.get("imported", 0) + res["imported"], months_done=i + 1,
              duplicates=st.get("duplicates", 0) + res["duplicates"])
+    every_month_failed = bool(urls) and len(failed) == len(urls)
+    _record_chesscom(username, not every_month_failed, failed[0] if every_month_failed else None, imported)
     if analyze and new_ids:
         with SessionLocal() as db:
             ids = [gid for gid in pending_ids(db) if gid in set(new_ids)]

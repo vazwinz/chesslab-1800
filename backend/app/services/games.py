@@ -28,6 +28,36 @@ def _fingerprint(game: chess.pgn.Game) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+RENAME_MIN_PLIES = 12  # without a game link, shorter games repeat too easily to be matched
+
+
+def _rename_key(game: chess.pgn.Game) -> tuple | None:
+    """What still identifies a game once a player renames the account (Chess.com then shows the
+    old games under the new name, so the fingerprint changes): the game's own link, or else its
+    date, start time, result and moves."""
+    h = game.headers
+    site = h.get("Site", "")
+    link = h.get("Link", "") or (site if site.startswith("http") else "")
+    if link:
+        return ("link", link)
+    moves = [m.uci() for m in game.mainline_moves()]
+    if len(moves) < RENAME_MIN_PLIES:
+        return None
+    return ("game", h.get("Date", ""), h.get("UTCTime", ""), h.get("Result", ""), " ".join(moves))
+
+
+def _renamed_copy(db: Session, game: chess.pgn.Game, played_on: date | None) -> bool:
+    """The same game is already here under another player name."""
+    key = _rename_key(game)
+    if key is None or played_on is None:
+        return False
+    for (pgn,) in db.execute(select(Game.pgn).where(Game.played_on == played_on)).all():
+        other = chess.pgn.read_game(io.StringIO(pgn))
+        if other is not None and _rename_key(other) == key:
+            return True
+    return False
+
+
 def _parse_date(s: str) -> date | None:
     m = re.match(r"(\d{4})\.(\d{2})\.(\d{2})", s or "")
     if not m:
@@ -105,7 +135,8 @@ def import_pgn(db: Session, pgn_text: str, user_color: str | None = None, player
         if not list(game.mainline_moves()):
             continue
         fp = _fingerprint(game)
-        if db.execute(select(Game.id).where(Game.fingerprint == fp)).scalar():
+        played_on = _parse_date(game.headers.get("UTCDate") or game.headers.get("Date", ""))
+        if db.execute(select(Game.id).where(Game.fingerprint == fp)).scalar() or _renamed_copy(db, game, played_on):
             skipped += 1
             continue
         color = _user_color(game, names, user_color)
@@ -115,8 +146,7 @@ def import_pgn(db: Session, pgn_text: str, user_color: str | None = None, player
         exporter = chess.pgn.StringExporter(headers=True, variations=False, comments=True)
         tc = game.headers.get("TimeControl", "")
         g = Game(fingerprint=fp, pgn=game.accept(exporter), white=game.headers.get("White", "?"),
-                 black=game.headers.get("Black", "?"), result=game.headers.get("Result", "*"),
-                 played_on=_parse_date(game.headers.get("UTCDate") or game.headers.get("Date", "")),
+                 black=game.headers.get("Black", "?"), result=game.headers.get("Result", "*"), played_on=played_on,
                  time_control=tc, time_class=time_class(tc), user_elo=mine, opponent_elo=theirs,
                  user_color=color, source=source)
         db.add(g)
