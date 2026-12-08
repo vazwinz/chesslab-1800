@@ -142,10 +142,11 @@ def test_game_import_analysis_and_recurring_patterns(client):
     dna = client.get("/api/cognitive/error-dna").json()
     assert dna["game_moves_analyzed"] > 50
     assert any(p["recurring"] for p in dna["patterns"])
-    # own-game mistakes become exercises
+    # own-game mistakes become exercises: with no game in the last days (the fixture's are old),
+    # the day's session takes the mistakes never trained from older games
     sid = client.post("/api/sessions", json={"kind": "own_mistakes"}).json()["id"]
     ex = client.post(f"/api/sessions/{sid}/next").json()
-    assert ex["kind"] == "game_position" and "lance melhor" in ex["prompt"]
+    assert ex["kind"] == "game_position" and ex["moment"] and ex["prompt"] == "Ache o melhor lance."
     res = solve(client, ex, correct=True)  # the analysis' best move: it always counts, whatever the quick check says
     assert res["correct"] is True and [m["role"] for m in res["moves"]] == ["game", "best"]
 
