@@ -100,7 +100,7 @@ export function Tabs<T extends string>({ value, onChange, items }: { value: T; o
     <div role="tablist" className="flex gap-1 overflow-x-auto border-b border-rule">
       {items.map((it) => (
         <button key={it.value} role="tab" aria-selected={value === it.value} onClick={() => onChange(it.value)}
-          className={`-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm font-bold ${value === it.value
+          className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-bold ${value === it.value
             ? "border-pen text-ink" : "border-transparent text-muted hover:text-ink"}`}>
           {it.label}
         </button>
