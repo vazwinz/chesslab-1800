@@ -9,11 +9,15 @@
 * Every move you make can be judged at once (the "alarme" for mistakes and blunders).
 * Finished games are saved as games ("contra o AURA"), analysed like any other and feed the
   Error DNA and the cycle. They carry no rating of yours, so your real rating is untouched.
+* Closing the app in the middle of a game is abandoning it: the game on the board is saved after
+  every move, and the next start records it as a loss (settle_open_game), with a note for Jogar.
 """
 from __future__ import annotations
 
+import logging
 import math
 import random
+import threading
 from datetime import date, datetime, timezone
 
 import chess
@@ -22,9 +26,13 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import KV, Game, GameMistake
+from . import game_jobs
 from .engine import MATE_CP, StockfishService, win_pct
+from .games import import_pgn
 from .judgement import score_move
 from .rating import glicko_update
+
+log = logging.getLogger(__name__)
 
 MIN_ELO, MAX_ELO = 400, 2500
 LEVELS = [(400, "Iniciante"), (600, "Aprendiz"), (800, "Novato"), (1000, "Clube"), (1200, "Intermediário"),
@@ -115,6 +123,15 @@ def judge(engine: StockfishService, board: chess.Board, move: chess.Move, depth:
             "reply_san": s.reply.san if s.reply else None}
 
 
+def _put(db: Session, key: str, value) -> None:
+    """Store a KV value (the caller commits)."""
+    kv = db.get(KV, key)
+    if kv is None:
+        db.add(KV(key=key, value=value))
+    else:
+        kv.value = value
+
+
 # ------------------------------------------------------------------ your rating against the computer
 def _seed(db: Session) -> tuple[float, float, str]:
     """A first guess: your real rating (latest game with your rating in its headers), else 800."""
@@ -154,26 +171,22 @@ def record(db: Session, level: float, score: float, game_id: int | None) -> dict
         "score": score, "rating": st["rating"], "game_id": game_id}]
     for k in ("suggested_level", "level_name"):
         st.pop(k, None)
-    kv = db.get(KV, KEY)
-    if kv is None:
-        db.add(KV(key=KEY, value=st))
-    else:
-        kv.value = st
+    _put(db, KEY, st)
     db.commit()
     return {"rating_before": round(before, 1), "rating_after": st["rating"],
             "next_level": suggested_level(st["rating"]), "next_level_name": level_name(suggested_level(st["rating"]))}
 
 
-def log_game(db: Session, game_id: int | None, practice: bool, helped: bool, plies: int, score: float) -> None:
-    """Every finished game, rated or not (the routine counts today's games from it)."""
+def log_game(db: Session, game_id: int | None, practice: bool, helped: bool, plies: int, score: float,
+             day: date | None = None) -> None:
+    """Every finished game, rated or not (the routine counts today's games from it). `day`: the
+    (local) day it was played, when that was not today (a game left open, settled at the next start)."""
     kv = db.get(KV, LOG_KEY)
-    log = list(kv.value) if kv and isinstance(kv.value, list) else []
-    log = (log + [{"day": date.today().isoformat(), "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                   "game_id": game_id, "practice": practice, "helped": helped, "plies": plies, "score": score}])[-LOG_MAX:]
-    if kv is None:
-        db.add(KV(key=LOG_KEY, value=log))
-    else:
-        kv.value = log
+    entries = list(kv.value) if kv and isinstance(kv.value, list) else []
+    entries = (entries + [{"day": (day or date.today()).isoformat(),
+                           "at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "game_id": game_id,
+                           "practice": practice, "helped": helped, "plies": plies, "score": score}])[-LOG_MAX:]
+    _put(db, LOG_KEY, entries)
     db.commit()
 
 
@@ -211,12 +224,12 @@ def mistake_starts(db: Session, limit: int = 30) -> list[dict]:
 
 # ------------------------------------------------------------------ saving a finished game
 def pgn_for(start_fen: str, moves_uci: list[str], user_color: str, level: int, result: str, reason: str,
-            time_control: str | None, opening: str | None) -> str:
+            time_control: str | None, opening: str | None, when: datetime | None = None) -> str:
     board = chess.Board(start_fen)
     game = chess.pgn.Game()
     if start_fen != chess.STARTING_FEN:
         game.setup(board)
-    now = datetime.now(timezone.utc)
+    now = when or datetime.now(timezone.utc)
     bot = f"AURA {level} ({level_name(level)})"
     game.headers.update({
         "Event": "AURA, jogar contra o computador", "Site": "AURA", "Date": now.strftime("%Y.%m.%d"),
@@ -235,3 +248,99 @@ def pgn_for(start_fen: str, moves_uci: list[str], user_color: str, level: int, r
         node = node.add_variation(mv)
         board.push(mv)
     return str(game)
+
+
+def finish(db: Session, start_fen: str, moves: list[str], user_color: str, level: int, result: str,
+           reason: str = "", helped: bool = False, practice: bool = False, time_control: str | None = None,
+           opening: str | None = None, key: str | None = None, when: datetime | None = None) -> dict:
+    """Save a finished game (analysed like any other) and move your level when the game counts.
+    ValueError for an illegal game. `key`: the game's id on the board (see save_progress); `when`:
+    when it was played, if not now (a game left open, settled at the next start)."""
+    pgn = pgn_for(start_fen, moves, user_color, level, result, reason, time_control, opening, when)
+    with _open_lock:  # first of all, this game is no longer on the board: it can never count twice
+        _put(db, OPEN_KEY, {"finished": key})
+        db.commit()
+    gid = None
+    if moves:
+        imp = import_pgn(db, pgn, user_color=user_color, player_names=[], source="aura")
+        gid = (imp["game_ids"] or [None])[0]
+        if gid:
+            game_jobs.enqueue_analysis([gid])
+    won = (result == "1-0") == (user_color == "white")
+    score = 0.5 if result == "1/2-1/2" else 1.0 if won else 0.0
+    # a game you got help in (hints), one from a position that is not an even start
+    # (an endgame, one of your mistakes, a pasted FEN) or one that never really started does not
+    # move your level
+    rated = not helped and not practice and len(moves) >= 2
+    log_game(db, gid, practice, helped, len(moves), score, when.astimezone().date() if when else None)
+    out = {"game_id": gid, "rated": rated, "score": score}
+    if rated:
+        out.update(record(db, level, score, gid))
+    else:
+        st = state(db)
+        out.update(rating_before=st["rating"], rating_after=st["rating"], next_level=st["suggested_level"],
+                   next_level_name=st["level_name"])
+    return out
+
+
+# ------------------------------------------------------------------ a game left open when the app closed
+OPEN_KEY = "play_open"            # the game on the board, saved after every move; {"finished": key} once it ends
+ABANDONED_KEY = "play_abandoned"  # what the last start did with a game left open, shown in Jogar
+ABANDON_REASON = "abandono (fechou o app)"
+_open_lock = threading.Lock()     # a game's last move and its finish arrive together
+
+
+def save_progress(db: Session, game: dict) -> None:
+    """The game on the board, after every move. A game with no moves yet is a new one: the note
+    about the last abandoned game goes. The save of a game's last move can arrive after the game
+    finished: it is ignored, or the next start would count that game again as abandoned."""
+    with _open_lock:
+        kv = db.get(KV, OPEN_KEY)
+        if kv is not None and isinstance(kv.value, dict) and "finished" in kv.value \
+                and kv.value["finished"] == game.get("key"):
+            return
+        if not game.get("moves"):
+            note = db.get(KV, ABANDONED_KEY)
+            if note is not None:
+                db.delete(note)
+        _put(db, OPEN_KEY, {**game, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        db.commit()
+
+
+def settle_open_game(db: Session) -> dict | None:
+    """At start: a game the app closed on is lost by abandonment, like resigning it, and saved for
+    the review like any other (one that never really started, under two moves, just goes). Returns
+    the note Jogar shows, also kept under ABANDONED_KEY."""
+    kv = db.get(KV, OPEN_KEY)
+    g = kv.value if kv is not None and isinstance(kv.value, dict) else None
+    if not g or "finished" in g:
+        return None
+    moves, color = list(g.get("moves") or []), g.get("user_color")
+    try:
+        if len(moves) < 2 or color not in ("white", "black"):
+            raise ValueError("partida que não chegou a começar")
+        level = clamp_elo(int(g["level"]))
+        when = datetime.fromisoformat(g["at"]) if g.get("at") else None
+        out = finish(db, g["start_fen"], moves, color, level, "0-1" if color == "white" else "1-0", ABANDON_REASON,
+                     bool(g.get("helped")), bool(g.get("practice")), g.get("time_control"), g.get("opening"),
+                     g.get("key"), when)
+    except (KeyError, TypeError, ValueError) as exc:
+        log.info("the game left open was dropped: %s", exc)
+        db.rollback()
+        kv = db.get(KV, OPEN_KEY)
+        if kv is not None:
+            db.delete(kv)
+            db.commit()
+        return None
+    note = {"game_id": out["game_id"], "plies": len(moves), "rated": out["rated"], "level": level,
+            "rating_before": out["rating_before"], "rating_after": out["rating_after"],
+            "at": g.get("at") or datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    _put(db, ABANDONED_KEY, note)
+    db.commit()
+    return note
+
+
+def abandoned(db: Session) -> dict | None:
+    """The note about the game the last start counted as abandoned (until the next game starts)."""
+    kv = db.get(KV, ABANDONED_KEY)
+    return kv.value if kv is not None and isinstance(kv.value, dict) else None

@@ -39,6 +39,14 @@ async def lifespan(app: FastAPI):
                 game_jobs.maybe_auto_import(db)
         except Exception:
             log.exception("resuming the game analysis failed")
+        try:  # a game the app closed on in Jogar: lost by abandonment (after resume, so it gets one deep pass)
+            from .db import SessionLocal
+            from .services import play
+
+            with SessionLocal() as db:
+                play.settle_open_game(db)
+        except Exception:
+            log.exception("settling the game left open failed")
     yield
     from .services.engine import close_all
 

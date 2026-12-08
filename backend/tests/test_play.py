@@ -3,10 +3,12 @@ saving finished games (analysed like any other, without touching your real ratin
 from __future__ import annotations
 
 import random
+from datetime import date
 
 import chess
 import pytest
 
+from app.models import KV
 from app.services import game_jobs, play
 from app.services.engine import StockfishService
 
@@ -161,3 +163,70 @@ def test_play_preferences(client):
     assert client.put("/api/prefs", json={"play_alarm": "gritar"}).status_code == 422
     p = client.put("/api/prefs", json={"play_hints": 9, "play_level": 50, "play_clock": "10+5"}).json()
     assert p["play_hints"] == 5 and p["play_level"] == 400 and p["play_clock"] == "10+5"
+
+
+# ------------------------------------------------------------------ closing the app in the middle of a game
+OPEN = {"key": "1001", "start_fen": chess.STARTING_FEN, "moves": SCHOLAR[:4], "user_color": "white", "level": 800}
+
+
+def test_a_game_left_open_when_the_app_closed_counts_as_a_loss(client, db, no_analysis):
+    """Closing AURA in the middle of a game is resigning it: the next start records the loss."""
+    client.post("/api/play/progress", json=OPEN)
+    play.settle_open_game(db)  # what the next start does
+    st = client.get("/api/play/state").json()
+    assert st["games"] == 1 and st["losses"] == 1 and st["rating"] < 800
+    left = st["abandoned"]
+    assert left["plies"] == 4 and left["rated"] and left["rating_after"] < left["rating_before"]
+    g = client.get(f"/api/games/{left['game_id']}").json()
+    assert g["moves_uci"] == SCHOLAR[:4] and g["result"] == "0-1" and no_analysis == [left["game_id"]]
+    play.settle_open_game(db)
+    assert client.get("/api/play/state").json()["games"] == 1, "counted once"
+
+
+def test_a_game_left_open_counts_for_the_day_it_was_played(client, db, no_analysis):
+    """Closed late on the 30th, settled when the app opens again days later: the game is the 30th's."""
+    client.post("/api/play/progress", json=OPEN)
+    kv = db.get(KV, play.OPEN_KEY)
+    kv.value = {**kv.value, "at": "2026-11-30T15:00:00+00:00"}
+    db.commit()
+    play.settle_open_game(db)
+    g = client.get(f"/api/games/{play.abandoned(db)['game_id']}").json()
+    assert g["date"] == "2026-11-30" and play.games_on(db, date(2026, 11, 30)) == 1
+
+def test_a_finished_game_is_not_left_open(client, db, no_analysis):
+    client.post("/api/play/progress", json=OPEN)
+    client.post("/api/play/finish", json={**OPEN, "moves": SCHOLAR, "result": "1-0", "reason": "xeque-mate"})
+    play.settle_open_game(db)
+    st = client.get("/api/play/state").json()
+    assert st["games"] == 1 and st["wins"] == 1 and st["abandoned"] is None
+
+
+def test_the_last_move_arriving_after_the_finish_does_not_reopen_the_game(client, db, no_analysis):
+    """The last move's progress and the finish travel at the same time and may arrive in any order."""
+    client.post("/api/play/finish", json={**OPEN, "moves": SCHOLAR, "result": "1-0", "reason": "xeque-mate"})
+    client.post("/api/play/progress", json={**OPEN, "moves": SCHOLAR})
+    play.settle_open_game(db)
+    assert client.get("/api/play/state").json()["losses"] == 0
+
+
+def test_a_game_closed_before_two_moves_is_just_dropped(client, db, no_analysis):
+    client.post("/api/play/progress", json={**OPEN, "moves": ["e2e4"]})
+    play.settle_open_game(db)
+    st = client.get("/api/play/state").json()
+    assert st["games"] == 0 and st["abandoned"] is None and client.get("/api/games").json() == []
+
+
+def test_a_practice_game_left_open_is_saved_but_does_not_move_your_level(client, db, no_analysis):
+    endgame = "8/8/8/4k3/8/8/8/3QK3 w - - 0 1"
+    client.post("/api/play/progress", json={**OPEN, "start_fen": endgame, "moves": ["d1d2", "e5e4"], "practice": True})
+    play.settle_open_game(db)
+    st = client.get("/api/play/state").json()
+    assert st["games"] == 0 and st["abandoned"]["rated"] is False and st["abandoned"]["game_id"]
+
+
+def test_the_note_about_the_abandoned_game_goes_when_a_new_game_starts(client, db, no_analysis):
+    client.post("/api/play/progress", json=OPEN)
+    play.settle_open_game(db)
+    assert client.get("/api/play/state").json()["abandoned"]
+    client.post("/api/play/progress", json={**OPEN, "key": "1002", "moves": []})
+    assert client.get("/api/play/state").json()["abandoned"] is None

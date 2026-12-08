@@ -203,6 +203,22 @@ function Check({ checked, onChange, children }: { checked: boolean; onChange: (v
   );
 }
 
+/** The game the app closed on, counted at the next start as lost by abandonment (until a new game starts). */
+function Abandoned({ note }: { note: { game_id: number | null; rated: boolean; rating_before: number; rating_after: number } | null | undefined }) {
+  if (!note) return null;
+  const moved = note.rated && Math.round(note.rating_before) !== Math.round(note.rating_after);
+  return (
+    <div className="rounded-lg border border-bad/50 bg-bad/5 px-3 py-2 text-sm">
+      <p>
+        <b>A partida que ficou aberta quando o AURA fechou contou como derrota por abandono.</b>
+        {moved && <> Seu nível contra o AURA foi de <span className="tnum">{Math.round(note.rating_before)}</span> para <span className="tnum">{Math.round(note.rating_after)}</span>.</>}
+        {!note.rated && <> Ela não mexeu no seu nível (era treino ou teve ajuda).</>}
+      </p>
+      {note.game_id && <Link className="link text-xs" to={`/partidas/${note.game_id}`}>Revisar a partida</Link>}
+    </div>
+  );
+}
+
 function Setup({ st, starts, levels, onStart, initial, routine }: { st: any; starts: any; levels: Level[];
   onStart: (s: StartChoice) => void; initial: StartChoice | null; routine: RoutineDay | null }) {
   const { prefs, set } = usePrefs();
@@ -263,6 +279,7 @@ function Setup({ st, starts, levels, onStart, initial, routine }: { st: any; sta
       <section className="panel space-y-6 p-5 sm:p-6">
         <h2 className="text-xl">Nova partida</h2>
         <AlertCard compact />
+        <Abandoned note={st?.abandoned} />
         {gamesStep && (
           <p className="rounded-lg bg-sunk px-3 py-2 text-sm">
             {gamesStep.completed ? "As partidas da rotina de hoje estão feitas. Jogar mais continua valendo para o seu nível."
@@ -496,7 +513,7 @@ function GameView({ levels, onAgain, onNew, refreshState, routine }: { levels: L
       summary = await api.post("/api/play/finish", {
         start_fen: cur.startFen, moves, user_color: cur.userColor, level: cur.level, result: end.result, reason: end.reason,
         helped: cur.helped, practice: cur.practice, time_control: cur.clock ? `${cur.clock.base}+${cur.clock.inc}` : null,
-        opening: cur.opening,
+        opening: cur.opening, key: String(cur.id),
       });
       refreshState();
     } catch (e: any) {
@@ -504,6 +521,17 @@ function GameView({ levels, onAgain, onNew, refreshState, routine }: { levels: L
     }
     if (current()) usePlay.getState().patch({ over: { ...end, summary } });
   }, [id, refreshState]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The game on the board, after every move: closing the app in the middle is abandoning it, and the
+  // next start records the loss. A finished game is left to the finish.
+  useEffect(() => {
+    if (g.over) return;
+    api.post("/api/play/progress", {
+      key: String(g.id), start_fen: g.startFen, moves: g.moves, user_color: g.userColor, level: g.level,
+      helped: g.helped, practice: g.practice, time_control: g.clock ? `${g.clock.base}+${g.clock.inc}` : null,
+      opening: g.opening,
+    }).catch(() => {});
+  }, [g.moves.length, g.helped, g.over]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // the computer's move whenever it is its turn (the red never holds it back)
   useEffect(() => {
