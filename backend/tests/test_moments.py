@@ -83,19 +83,78 @@ def test_a_miss_brings_it_back_tomorrow_one_step_down():
 
 
 # ------------------------------------------------------------------ the session
-def test_session_has_five_new_and_at_most_five_returns(db):
+def _late(db, n: int, days_ago: int = 10) -> list[GameMistake]:
+    """n positions answered wrong `days_ago` days ago: due long since."""
+    g = _game(db, played=TODAY - timedelta(days=60))
+    when = datetime.combine(TODAY - timedelta(days=days_ago), datetime.min.time()) + timedelta(hours=20)
+    out = []
+    for i in range(n):
+        out.append(_mistake(db, g, ply=30 + i))
+        _attempt(db, out[-1], False, when)
+    return out
+
+
+def test_a_short_queue_keeps_five_new_moments(db):
     for _ in range(6):
         g = _game(db)
         _mistake(db, g, ply=10)
         _mistake(db, g, ply=20, severity="blunder", loss=30.0)
-    old = _game(db, played=TODAY - timedelta(days=30))
-    for i in range(9):  # answered wrong 10 days ago: due long since
-        _attempt(db, _mistake(db, old, ply=30 + i), False, datetime(2026, 11, 15, 20, 0))
+    _late(db, 9)
     s = moments.build_session(db, TODAY, light=False)
     assert sum(i["source"] == "new" for i in s["items"]) == 5
     assert sum(i["source"] == "return" for i in s["items"]) == 5
-    s = moments.build_session(db, TODAY + timedelta(days=1), light=True)
-    assert sum(i["source"] == "return" for i in s["items"]) == 3
+    s = moments.build_session(db, TODAY + timedelta(days=1), light=True)  # the 10 of yesterday, unanswered
+    assert len(s["items"]) == 6 and all(i["source"] == "return" for i in s["items"])
+
+
+def test_a_long_queue_brings_fewer_new_moments_and_more_returns(db):
+    for _ in range(6):
+        g = _game(db)
+        _mistake(db, g, ply=10)
+        _mistake(db, g, ply=20, severity="blunder", loss=30.0)
+    _late(db, 20)
+    s = moments.build_session(db, TODAY, light=False)
+    assert sum(i["source"] == "new" for i in s["items"]) == 2
+    assert sum(i["source"] == "return" for i in s["items"]) == 8
+
+
+def test_a_long_queue_on_a_light_day_brings_one_new_moment(db):
+    for _ in range(3):
+        _mistake(db, _game(db), ply=10)
+    _late(db, 20)
+    s = moments.build_session(db, TODAY, light=True)
+    assert sum(i["source"] == "new" for i in s["items"]) == 1 and len(s["items"]) == 6
+
+
+def test_returns_fill_the_session_when_new_moments_are_few(db):
+    _mistake(db, _game(db), ply=10)
+    _late(db, 9)
+    s = moments.build_session(db, TODAY, light=False)
+    assert sum(i["source"] == "new" for i in s["items"]) == 1
+    assert sum(i["source"] == "return" for i in s["items"]) == 9
+
+
+def test_positions_on_time_alternate_with_the_late_ones(db):
+    """The ladder keeps its days for what you are learning now, and the old backlog still drains."""
+    late = _late(db, 4, days_ago=20)
+    g = _game(db, played=TODAY - timedelta(days=5))
+    on_time = []
+    for i in range(3):  # answered wrong the day before yesterday: due yesterday
+        on_time.append(_mistake(db, g, ply=40 + i))
+        _attempt(db, on_time[-1], False, datetime.combine(TODAY - timedelta(days=2), datetime.min.time()) + timedelta(hours=20))
+    assert moments.due_returns(db, TODAY, 6) == [on_time[0].id, late[0].id, on_time[1].id, late[1].id,
+                                                  on_time[2].id, late[2].id]
+
+
+def test_with_no_recent_games_older_mistakes_never_trained_come_in_decisive_first(db):
+    wins = [50] * 10 + [52, 20] + [15] * 10  # ply 10 decided the game
+    decisive = _mistake(db, _game(db, played=TODAY - timedelta(days=20), wins=wins), ply=10, loss=32.0)
+    common = _mistake(db, _game(db, played=TODAY - timedelta(days=10)), ply=10, loss=40.0)
+    trained = _mistake(db, _game(db, played=TODAY - timedelta(days=12)), ply=10, loss=50.0)
+    _attempt(db, trained, True, datetime(2026, 11, 24, 20, 0))  # in the ladder: due today, as a return
+    s = moments.build_session(db, TODAY, light=False)
+    assert [i["mistake_id"] for i in s["items"] if i["source"] == "new"] == [decisive.id, common.id]
+    assert [i["mistake_id"] for i in s["items"] if i["source"] == "return"] == [trained.id]
 
 
 def test_no_more_than_two_moments_from_one_game(db):
@@ -163,12 +222,12 @@ def test_no_games_today_uses_returns_and_the_last_three_days(db):
     assert [i["mistake_id"] for i in s["items"]] == [m.id]
 
 
-def test_history_before_the_feature_is_capped(db):
+def test_a_long_old_history_fills_one_session_and_no_more(db):
     old = _game(db, played=TODAY - timedelta(days=60))
     for i in range(40):
         _attempt(db, _mistake(db, old, ply=i), False, datetime(2026, 10, 1, 20, 0))
     s = moments.build_session(db, TODAY, light=False)
-    assert len(s["items"]) == 5 and all(i["source"] == "return" for i in s["items"])
+    assert len(s["items"]) == 10 and all(i["source"] == "return" for i in s["items"])
 
 
 def test_unanswered_moments_of_yesterday_come_back_first(db):

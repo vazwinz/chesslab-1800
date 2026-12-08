@@ -9,8 +9,11 @@ the win-% curve of the game (`Game.metrics["wins"]`, your side, one value per po
 
 The session is built once a day and kept in KV "daily_review", so it does not change under you;
 games that arrive later are offered as a second round. Unanswered moments of the previous session
-come back first the next day. Returns come from every attempt on a game position (also from before
-this feature), capped per day, most overdue first."""
+come back first the next day. A session has a fixed size (10, 6 on a light day): up to 5 new moments
+(3), only 2 (1) while the queue of positions due is long, and returns fill the rest. Returns come
+from every attempt on a game position (also from before this feature): the ones on time alternate
+with the old backlog, so the ladder keeps its days and the backlog still drains. With no game in the
+last 3 days, the new moments come from older games' mistakes you never trained, decisive ones first."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -26,8 +29,12 @@ KIND_LABEL = {"decisive": "Erro decisivo", "missed": "Chance perdida", "common":
 PATTERN_BONUS = 1.3          # the same Error DNA category in 2 or more of the day's games
 INTERVALS = (1, 3, 7, 21)    # days until the next return, one step per correct answer
 MASTERED_STREAK = 3          # correct answers in a row at the last step
-NEW = {False: 5, True: 3}    # new moments per session (light day: True)
-RETURNS = {False: 5, True: 3}
+SIZE = {False: 10, True: 6}        # moments per session (light day: True)
+NEW = {False: 5, True: 3}          # new moments at most, while the queue is short
+BACKLOG = 10                       # positions due at once (yesterday's unanswered included) that make a long queue
+BACKLOG_NEW = {False: 2, True: 1}  # new moments while the queue is long: the queue goes first
+LATE_DAYS = 7                      # due for longer than this: the old backlog
+RECENT_DAYS = 3                    # the day's games come from this window; older games only for mistakes never trained
 PER_GAME = 2                 # moments from one game, at most
 SEVERITIES = ("mistake", "blunder")
 KEY = "daily_review"
@@ -98,8 +105,9 @@ def _histories(db: Session) -> dict[int, list[tuple[bool, datetime]]]:
     return out
 
 
-def due_returns(db: Session, day: date, limit: int) -> list[int]:
-    """Mistakes the ladder brings back on `day` (or before), most overdue first."""
+def due_returns(db: Session, day: date, limit: int | None) -> list[int]:
+    """Mistakes the ladder brings back on `day` (or before). The ones on time (due LATE_DAYS days ago
+    at most) alternate with the late ones, most overdue first in each; `limit` None = all of them."""
     due = []
     for mid, h in _histories(db).items():
         when, _ = ladder(h)
@@ -110,7 +118,16 @@ def due_returns(db: Session, day: date, limit: int) -> list[int]:
     live = {mid for mid, sev in db.execute(select(GameMistake.id, GameMistake.severity)
                                            .where(GameMistake.id.in_([m for _, m in due]))).all()
             if sev != "retired"}
-    return [mid for _, mid in sorted(due) if mid in live][:limit]
+    due = sorted((when, mid) for when, mid in due if mid in live)
+    on_time = [mid for when, mid in due if (day - when).days <= LATE_DAYS]
+    late = [mid for when, mid in due if (day - when).days > LATE_DAYS]
+    out: list[int] = []
+    while on_time or late:
+        if on_time:
+            out.append(on_time.pop(0))
+        if late:
+            out.append(late.pop(0))
+    return out if limit is None else out[:limit]
 
 
 def next_return_in(db: Session, mistake_id: int, today: date | None = None) -> int | None:
@@ -136,24 +153,39 @@ def _window_games(db: Session, day: date, days_back: int, again: str | None = No
     return [g for g in gs if (g.metrics or {}).get("reviewed_on") in (None, again)]
 
 
-def _candidates(db: Session, games: list[Game]) -> list[tuple[float, GameMistake, Game]]:
-    by_id = {g.id: g for g in games}
-    if not by_id:
-        return []
-    ms = list(db.execute(select(GameMistake).where(GameMistake.game_id.in_(by_id),
-                                                   GameMistake.severity.in_(SEVERITIES))).scalars())
+def _scored(pairs: list[tuple[GameMistake, Game]]) -> list[tuple[float, GameMistake, Game]]:
+    """Value of each moment: the win % it cost, weighted by its kind, more when its category shows
+    up in 2 or more of the games; highest first."""
     games_per_cat: dict[str, set[int]] = defaultdict(set)
-    for m in ms:
+    for m, _ in pairs:
         games_per_cat[m.category].add(m.game_id)
     out = []
-    for m in ms:
-        g = by_id[m.game_id]
+    for m, g in pairs:
         score = m.win_pct_loss * KIND_WEIGHT[kind_of((g.metrics or {}).get("wins"), m.ply)]
         if len(games_per_cat[m.category]) >= 2:
             score *= PATTERN_BONUS
         out.append((score, m, g))
     out.sort(key=lambda t: (-t[0], t[1].id))
     return out
+
+
+def _candidates(db: Session, games: list[Game]) -> list[tuple[float, GameMistake, Game]]:
+    by_id = {g.id: g for g in games}
+    if not by_id:
+        return []
+    ms = db.execute(select(GameMistake).where(GameMistake.game_id.in_(by_id),
+                                              GameMistake.severity.in_(SEVERITIES))).scalars()
+    return _scored([(m, by_id[m.game_id]) for m in ms])
+
+
+def _untrained_candidates(db: Session, day: date) -> list[tuple[float, GameMistake, Game]]:
+    """Mistakes and blunders of games older than the recent window that you never trained."""
+    trained = select(Attempt.game_mistake_id).where(Attempt.game_mistake_id.is_not(None))
+    rows = db.execute(select(GameMistake, Game).join(Game, Game.id == GameMistake.game_id)
+                      .where(Game.analyzed.is_(True), Game.user_color.is_not(None),
+                             Game.played_on < day - timedelta(days=RECENT_DAYS),
+                             GameMistake.severity.in_(SEVERITIES), GameMistake.id.not_in(trained))).all()
+    return _scored([(m, g) for m, g in rows])
 
 
 def _pick(cands: list[tuple[float, GameMistake, Game]], n: int, taken: set[int]) -> list[tuple[GameMistake, Game]]:
@@ -223,11 +255,13 @@ def build_session(db: Session, day: date, light: bool, rebuild: bool = False) ->
     elif prev and prev.get("day") and prev["day"] < day.isoformat():
         done = answered(db, prev)
         carry = [i["mistake_id"] for i in prev.get("items", []) if i["mistake_id"] not in done]
-    games = _window_games(db, day, 1, again) or _window_games(db, day, 3, again)
-    new = _order(_pick(_candidates(db, games), NEW[light], set(carry)))
+    games = _window_games(db, day, 1, again) or _window_games(db, day, RECENT_DAYS, again)
+    due = due_returns(db, day, None)
+    n_new = (BACKLOG_NEW if len(carry) + len(due) >= BACKLOG else NEW)[light]
+    cands = _candidates(db, games) if games else _untrained_candidates(db, day)
+    new = _order(_pick(cands, n_new, set(carry)))
     new_ids = {m.id for m, _ in new}
-    ret_ids = [mid for mid in dict.fromkeys(carry + due_returns(db, day, RETURNS[light] + len(carry)))
-               if mid not in new_ids][:RETURNS[light]]
+    ret_ids = [mid for mid in dict.fromkeys(carry + due) if mid not in new_ids][:SIZE[light] - len(new)]
     rows = {m.id: (m, g) for m, g in db.execute(select(GameMistake, Game).join(Game, Game.id == GameMistake.game_id)
                                                  .where(GameMistake.id.in_(ret_ids))).all()} if ret_ids else {}
     returns = [_item(*rows[mid], "return") for mid in ret_ids if mid in rows and rows[mid][0].severity != "retired"]
