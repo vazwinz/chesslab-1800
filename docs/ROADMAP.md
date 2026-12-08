@@ -31,6 +31,18 @@ On the developer's PC (Windows 11 Pro 26200, Python 3.14.5, Node 26, NSIS 3, Edg
 
 Fixed during this check: the launcher ignored `CHESSLAB_DATA_DIR` for `aura.log` and the window profile; Ctrl + / Ctrl - did nothing (pywebview switches WebView2's browser accelerator keys off); Ctrl+F flipped the analysis board and Ctrl+A opened the analysis after a puzzle; the corrupted-database dialog showed SQLAlchemy's English text; the real Lichess dump (it starts with a pzstd skippable frame) was read as plain CSV and could not be imported.
 
+## Verified for 0.7.0
+
+- **Backend tests**: 277. On the developer's PC (Windows 11) 273 pass with Stockfish 17.1 and 4 are skipped (2 Linux helper tests, 2 launcher tests while AURA is open). Frontend type check and production build pass.
+- **In a browser, on a copy of the owner's database** (Windows 11, the built frontend served by the backend, the copy in a temporary folder):
+  - **Abandoning a game**: a game left after 1.e4 g6 2.d4 a6, then the server restarted and the page's saved game cleared, as closing the window does. The start saved it as 0-1, "abandono (fechou o app)", on that day; the level went from 971 to 925; Jogar showed the note with "Revisar a partida"; the routine counted the game and Início showed its analysis running.
+  - **"Das suas partidas"**: the Bird with 71 games ("Em 26 de 71 partidas o seu primeiro erro veio ainda na abertura, metade delas até o lance 9."), the Caro-Kann's line and positions. Training a Caro-Kann position answered "Correto" and "Volta em 3 dias"; a one-position session (Londres) ended on its done card.
+  - **The import card**: with the copy's import status set to failing, Início showed "Suas partidas do Chess.com não estão chegando desde 25/11." with the error and the link to Partidas.
+  - **The day's session**: 10 positions, 2 new and 8 returns (more than 10 were due).
+- **A renamed account against the real Chess.com** (on the same copy; the owner renamed the account in November; two months, no analysis): 24 games came in, the ones the failing import had missed from 24/11 to the evening of 30/11, all under the new name, and 222 were recognised as already stored. No game link is stored twice except one pair from 04/11 that predates 0.7.0.
+
+Not verified: closing the packaged window in the middle of a game (on the copy the server was restarted instead), "Treinar todas" in a browser, and the new moments from older games after 3 days without a game (tests cover both).
+
 ## Verified for 0.6.2
 
 - **Backend tests**: 249. On the developer's PC (Windows 11) 245 pass with Stockfish 17.1 and 4 are skipped (2 Linux helper tests, 2 launcher tests while AURA is open).
@@ -96,7 +108,7 @@ On the developer's PC the failure had a second cause: the first import had stopp
 
 ## Minimal versions: what's missing
 
-- **Opening module.** Repertoires from PGN/SAN/FEN, drills, common-mistake review, pawn-structure summary, Stockfish plans and your own notes. Missing: variation trees (each line is linear), spaced repetition for opening moves, and an opening-explorer database.
+- **Opening module.** Your openings from your own games (named by a fixed list of first moves; an opening not on it goes by its first move), repertoires from PGN/SAN/FEN, drills, common-mistake review, pawn-structure summary, Stockfish plans and your own notes. Missing: variation trees (each line is linear), spaced repetition for opening moves, and an opening-explorer database.
 - **Endgames.** 10 textbook positions played against Stockfish, plus endgame puzzles from the Lichess database. Missing: tablebase-exact verdicts (Syzygy), a larger curated set, and step-by-step lessons.
 - **Coach.** The rule-based text covers the common tactical motifs. Positional ideas (pawn structure, piece activity, plans) are only described through Stockfish's line, not explained.
 - **Ratings.** Glicko-1 against fixed puzzle ratings. RD does not grow with inactivity. Everyone starts in the first difficulty band; the band jumps to the rating's band once the rating is established (RD ≤ 110) and more than 100 points outside it.
